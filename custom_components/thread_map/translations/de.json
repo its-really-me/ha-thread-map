@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Thread Map",
+        "description": "REST-API des OpenThread Border Routers (ot-br-posix). Vorgeschlagen wird die URL der Integration „Open Thread Border Router“.",
+        "data": {
+          "url": "OTBR-REST-URL"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Die OTBR-REST-API ist nicht erreichbar oder liefert kein /api/node (zu alt?)."
+    },
+    "abort": {
+      "already_configured": "Dieser Border Router ist schon eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Thread Map",
+        "data": {
+          "scan_interval": "Aktualisierungsintervall",
+          "query_children": "Endgeräte nach ihrer Adresse fragen",
+          "show_in_sidebar": "In der Seitenleiste anzeigen",
+          "names": "Eigene Namen"
+        },
+        "data_description": {
+          "scan_interval": "Jede Aktualisierung fragt jeden Router einmal über das Thread-Netz ab.",
+          "query_children": "Nötig, um Endgeräte zu erkennen, deren Elternrouter kein Thread-1.4-Router ist. Schlafende Geräte werden nie gefragt.",
+          "names": "Eine Zeile pro Gerät: Adresse oder HomeKit-Name = eigener Name, z. B. 9a8b7c6d5e4f3021 = Flurlampe oder Nanoleaf A19 3C7Q = Flurlampe. Der HomeKit-Name bleibt gleich, wenn sich ein Gerät mit neuen Adressen neu anmeldet. Hat Vorrang vor Namen aus Matter und mDNS."
+        }
+      }
+    }
+  }
+}

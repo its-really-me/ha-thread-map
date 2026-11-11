@@ -1,0 +1,186 @@
+"""Tests for topology.py with real diagnostic answers (ot-br-posix REST, Nov 2026).
+
+Runs without Home Assistant:  python3 -m pytest tests/  or  python3 tests/test_topology.py
+"""
+
+import importlib.util
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location(
+    "topology", Path(__file__).parents[1] / "custom_components/thread_map/topology.py"
+)
+topology = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(topology)
+
+OTBR, NANO, LAMP = "1a2b3c4d5e6f7081", "f0e1d2c3b4a59687", "9a8b7c6d5e4f3021"
+
+NODE = {
+    "extAddress": OTBR,
+    "rloc16": "0xf800",
+    "networkName": "Testnetz",
+    "extPanId": "1111111111111111",
+    "state": "router",
+    "leaderData": {"partitionId": 1, "leaderRouterId": 33},
+}
+
+
+def route(*entries):
+    return {"idSequence": 1, "routeData": [{"routeId": r, "linkQualityIn": i, "linkQualityOut": o, "routeCost": 1} for r, i, o in entries]}
+
+
+def otbr_snapshot(with_lamp_answer=True, children_of_nano=()):
+    routers = {
+        "0xf800": {
+            "extAddress": OTBR, "rloc16": "0xf800", "routerId": 62, "threadVersion": 5, "isBorderRouter": True,
+            "vendorName": "OpenThread", "vendorModel": "BorderRouter",
+            "route": route((33, 3, 3), (48, 3, 3), (62, 0, 0)),
+            "childTable": [],
+            "routerNeighbors": [
+                {"rloc16": "0x8400", "extAddress": NANO, "averageRssi": -54, "lastRssi": -55, "linkMargin": 46, "frameErrorRate": 0, "messageErrorRate": 0},
+                {"rloc16": "0xc000", "extAddress": LAMP, "averageRssi": -72, "lastRssi": -72, "linkMargin": 28, "frameErrorRate": 0, "messageErrorRate": 0},
+            ],
+            "children": [],
+        },
+        "0x8400": {
+            "extAddress": NANO, "rloc16": "0x8400", "routerId": 33, "threadVersion": 4, "isBorderRouter": True,
+            "vendorName": "", "vendorModel": "",
+            "route": route((33, 0, 0), (48, 3, 3), (62, 3, 3)),
+            "childTable": [{"childId": 107, "timeout": 12, "linkQuality": 3, "mode": {"rxOnWhenIdle": True, "fullThreadDevice": False}}] if children_of_nano else [],
+        },
+    }
+    errors = []
+    if with_lamp_answer:
+        routers["0xc000"] = {
+            "extAddress": LAMP, "rloc16": "0xc000", "routerId": 48, "threadVersion": 2,
+            "route": route((33, 2, 2), (48, 0, 0), (62, 3, 3)), "childTable": [],
+        }
+    else:
+        errors.append({"source": "otbr", "rloc16": "0xc000", "error": "no_response"})
+    return {"node": NODE, "routers": routers, "children": dict(children_of_nano), "errors": errors}
+
+
+def by_id(topo):
+    return {n["id"]: n for n in topo["nodes"]}
+
+
+def link_between(topo, a, b):
+    for l in topo["links"]:
+        if {l["source"], l["target"]} == {a, b}:
+            return l
+    return None
+
+
+def test_three_routers_names_and_roles():
+    mdns = {NANO: {"name": "Shapes 12AB", "vendor": "Nanoleaf", "model": "NL42", "thread_version": "1.3.0"},
+            OTBR: {"name": "OpenThread BorderRouter #7081", "vendor": "OpenThread", "model": "BorderRouter"}}
+    topo = topology.build_topology(otbr_snapshot(), mdns, None, {LAMP: "Essentials-Lampe"})
+    nodes = by_id(topo)
+    assert set(nodes) == {OTBR, NANO, LAMP}
+    assert nodes[NANO]["role"] == "leader" and nodes[NANO]["is_border_router"]
+    assert nodes[NANO]["name"] == "Shapes 12AB" and nodes[NANO]["name_source"] == "mdns"
+    assert nodes[LAMP]["name"] == "Essentials-Lampe" and nodes[LAMP]["name_source"] == "manual"
+    assert nodes[LAMP]["thread_version"] == "1.1" and not nodes[LAMP]["is_border_router"]
+    assert nodes[OTBR]["is_self"] and nodes[OTBR]["thread_version"] == "1.4"
+    assert len(topo["links"]) == 3
+    # RSSI measured at otbr for frames from the lamp
+    l = link_between(topo, OTBR, LAMP)
+    side = l["fwd"] if l["source"] == LAMP else l["rev"]
+    assert side["rssi"] == -72 and side["measured"]
+    # Lamp <-> Shapes: each direction uses the receiver's own measurement (linkQualityIn)
+    assert topology.norm_rloc("8400") == "0x8400"
+    l2 = link_between(topo, NANO, LAMP)
+    to_nano = l2["fwd"] if l2["source"] == LAMP else l2["rev"]
+    to_lamp = l2["rev"] if l2["source"] == LAMP else l2["fwd"]
+    assert to_nano["quality"] == 3 and to_nano["measured"]  # Shapes hears the lamp with LQ 3
+    assert to_lamp["quality"] == 2 and to_lamp["measured"]  # the lamp hears the Shapes with LQ 2
+
+
+def test_router_not_answering_keeps_address_from_neighbor_table():
+    topo = topology.build_topology(otbr_snapshot(with_lamp_answer=False), {}, None, {})
+    nodes = by_id(topo)
+    assert nodes[LAMP]["reachable"] is False
+    assert topo["errors"][0]["node"] == LAMP
+    topology.apply_missing(topo, {}, 1000.0, 3600)
+    assert by_id(topo)[LAMP]["status"] == "unreachable"
+
+
+def test_anonymous_child_gets_name_from_matter_by_rloc():
+    snap = otbr_snapshot(children_of_nano=[])
+    snap["routers"]["0x8400"]["childTable"] = [{"childId": 1, "timeout": 240, "linkQuality": 2, "mode": {"rxOnWhenIdle": False}}]
+    matter = {
+        "nodes": [{"id": "n5", "kind": "matter", "network_type": "thread", "node_id": 5, "rloc16": 0x8401,
+                   "ext_address": "AABBCCDDEEFF0011", "ha_device_id": "dev1", "ha_name": "Fensterkontakt"}],
+        "connections": [],
+    }
+    topo = topology.build_topology(snap, {}, matter, {})
+    nodes = by_id(topo)
+    child = nodes["aabbccddeeff0011"]
+    assert child["role"] == "child" and child["child_type"] == "sed"
+    assert child["name"] == "Fensterkontakt" and child["matter"]["ha_device_id"] == "dev1"
+    l = link_between(topo, NANO, "aabbccddeeff0011")
+    assert l["kind"] == "child"
+    side = l["fwd"] if l["source"] == "aabbccddeeff0011" else l["rev"]
+    assert side["quality"] == 2
+
+
+def test_missing_node_stays_visible():
+    seen = {}
+    topo1 = topology.build_topology(otbr_snapshot(), {}, None, {})
+    topology.apply_missing(topo1, seen, 1000.0, 3600)
+    snap = otbr_snapshot()
+    del snap["routers"]["0xc000"]
+    for r in snap["routers"].values():
+        r["route"]["routeData"] = [e for e in r["route"]["routeData"] if e["routeId"] != 48]
+        r["routerNeighbors"] = [n for n in r.get("routerNeighbors", []) if n["extAddress"] != LAMP]
+    topo2 = topology.build_topology(snap, {}, None, {})
+    topology.apply_missing(topo2, seen, 2000.0, 3600)
+    assert by_id(topo2)[LAMP]["status"] == "missing"
+    topo3 = topology.build_topology(snap, {}, None, {})
+    topology.apply_missing(topo3, seen, 1000.0 + 3601, 3600)
+    assert LAMP not in by_id(topo3)
+
+
+def test_homekit_name_survives_rejoin():
+    seen = {}
+    snap = otbr_snapshot()
+    snap["routers"]["0xc000"]["ipv6Addresses"] = ["fd00:aaaa:bbbb::ff:fe00:c000", "fd11:2222:3333:1:9803:3081:2fae:c654", "fe80::1"]
+    snap["node"] = {**NODE, "rlocAddress": "fd00:aaaa:bbbb::ff:fe00:f800"}
+    services = {"fd11:2222:3333:1:9803:3081:2fae:c654": [{"name": "Nanoleaf A19 3C7Q", "kind": "homekit", "model": "NL45"}]}
+    topo1 = topology.build_topology(snap, {}, None, {}, services)
+    lamp = by_id(topo1)[LAMP]
+    assert lamp["name"] == "Nanoleaf A19 3C7Q" and lamp["name_source"] == "homekit" and lamp["model"] == "NL45"
+    assert lamp["addresses"] == ["fd11:2222:3333:1:9803:3081:2fae:c654"]  # mesh-local and link-local filtered
+    topology.apply_missing(topo1, seen, 1000.0, 3600)
+
+    # Lamp re-joins: new extended address, new router id, new address, mDNS name gets a " 1"
+    new_ext = "8f7e6d5c4b3a2910"
+    snap2 = otbr_snapshot()
+    del snap2["routers"]["0xc000"]
+    snap2["node"] = snap["node"]
+    for r in snap2["routers"].values():
+        r["route"]["routeData"] = [e for e in r["route"]["routeData"] if e["routeId"] != 48] + [{"routeId": 27, "linkQualityIn": 3, "linkQualityOut": 2, "routeCost": 1}]
+        r["routerNeighbors"] = [n for n in r.get("routerNeighbors", []) if n["extAddress"] != LAMP]
+    snap2["routers"]["0x6c00"] = {"extAddress": new_ext, "rloc16": "0x6c00", "routerId": 27, "route": route((33, 3, 3), (62, 2, 3)),
+                                  "childTable": [], "ipv6Addresses": ["fd11:2222:3333:1:60b2:76dd:2ded:5830"]}
+    services2 = {"fd11:2222:3333:1:60b2:76dd:2ded:5830": [{"name": "Nanoleaf A19 3C7Q 1", "kind": "homekit", "model": "NL45"}]}
+    manual = {topology.service_base_name("Nanoleaf A19 3C7Q"): "Flurlampe"}
+    topo2 = topology.build_topology(snap2, {}, None, manual, services2)
+    topology.apply_missing(topo2, seen, 2000.0, 3600)
+    nodes = by_id(topo2)
+    assert nodes[new_ext]["name"] == "Flurlampe" and nodes[new_ext]["name_source"] == "manual"
+    assert LAMP not in nodes  # same HomeKit base name -> recognised as the re-joined lamp
+
+    # With the manual name on both, the old entry is recognised as the same device and dropped
+    seen = {}
+    topo1 = topology.build_topology(snap, {}, None, manual, services)
+    topology.apply_missing(topo1, seen, 1000.0, 3600)
+    topo2 = topology.build_topology(snap2, {}, None, manual, services2)
+    topology.apply_missing(topo2, seen, 2000.0, 3600)
+    assert LAMP not in by_id(topo2)
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)

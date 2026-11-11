@@ -1,0 +1,648 @@
+// Thread Map – panel (sidebar) and dashboard card for the thread_map integration.
+// No external libraries: small force layout in SVG, data via websocket "thread_map/subscribe".
+
+const TM_VERSION = "0.1.2";
+const POS_KEY = "thread-map-positions";
+
+const I18N = {
+  en: {
+    leader: "Leader", router: "Router", child: "End device", unknown: "Unknown",
+    border_router: "Border router", self: "this border router",
+    fed: "full end device", med: "end device (always on)", sed: "sleepy end device",
+    online: "online", unreachable: "not answering", missing: "gone",
+    refresh: "Refresh now", reset: "Reset layout", updated: "updated",
+    routers: "routers", children: "end devices", loading: "Loading Thread map …",
+    not_setup: "Thread Map is not set up.", failed: "Last update failed",
+    name: "Name", role: "Role", status: "Status", thread: "Thread version", ext: "Extended address",
+    rloc: "RLOC16", router_id: "Router ID", vendor: "Vendor / model", matter: "Matter",
+    device: "open device", last_seen: "Last seen", links: "Links", none: "none",
+    quality: "Link quality", rssi: "Signal", margin: "Link margin", errors_rate: "Frame / message errors",
+    measured: "measured by receiver", reported: "reported", name_source: "Name from",
+    src_manual: "own list", src_matter: "Matter", src_mdns: "mDNS", src_vendor: "diagnostics", src_homekit: "HomeKit",
+    service: "Service", addresses: "IPv6 (OMR)",
+    no_response: "does not answer diagnostic queries", matter_server_too_old: "Matter server too old for topology",
+    hint_drag: "Drag nodes to arrange them, double-click to release.", close: "Close",
+    legend_q: "Link quality", child_link: "end device link", mdns_host: "mDNS host",
+    via: "Source", timeout: "Child timeout",
+  },
+  de: {
+    leader: "Leader", router: "Router", child: "Endgerät", unknown: "Unbekannt",
+    border_router: "Border Router", self: "dieser Border Router",
+    fed: "vollwertiges Endgerät", med: "Endgerät (immer an)", sed: "schlafendes Endgerät",
+    online: "online", unreachable: "antwortet nicht", missing: "verschwunden",
+    refresh: "Jetzt aktualisieren", reset: "Anordnung zurücksetzen", updated: "aktualisiert",
+    routers: "Router", children: "Endgeräte", loading: "Thread-Karte wird geladen …",
+    not_setup: "Thread Map ist nicht eingerichtet.", failed: "Letzte Aktualisierung fehlgeschlagen",
+    name: "Name", role: "Rolle", status: "Status", thread: "Thread-Version", ext: "Erweiterte Adresse",
+    rloc: "RLOC16", router_id: "Router-ID", vendor: "Hersteller / Modell", matter: "Matter",
+    device: "Gerät öffnen", last_seen: "Zuletzt gesehen", links: "Verbindungen", none: "keine",
+    quality: "Verbindungsqualität", rssi: "Signal", margin: "Linkreserve", errors_rate: "Frame-/Nachrichtenfehler",
+    measured: "vom Empfänger gemessen", reported: "gemeldet", name_source: "Name aus",
+    src_manual: "eigener Liste", src_matter: "Matter", src_mdns: "mDNS", src_vendor: "Diagnose", src_homekit: "HomeKit",
+    service: "Dienst", addresses: "IPv6 (OMR)",
+    no_response: "antwortet nicht auf Diagnoseabfragen", matter_server_too_old: "Matter Server zu alt für Topologie",
+    hint_drag: "Knoten zum Anordnen ziehen, Doppelklick löst sie wieder.", close: "Schließen",
+    legend_q: "Verbindungsqualität", child_link: "Endgeräte-Verbindung", mdns_host: "mDNS-Host",
+    via: "Quelle", timeout: "Kind-Timeout",
+  },
+};
+
+const Q_COLORS = { 3: "#43a047", 2: "#c0ca33", 1: "#fb8c00", 0: "#e53935" };
+const Q_UNKNOWN = "#9e9e9e";
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function lang(hass) {
+  const l = (hass?.locale?.language || hass?.language || "en").slice(0, 2);
+  return I18N[l] ? l : "en";
+}
+
+function loadPositions() {
+  try {
+    return JSON.parse(localStorage.getItem(POS_KEY) || "{}") || {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function savePositions(pos) {
+  const pinned = {};
+  for (const [id, p] of Object.entries(pos)) if (p.pinned) pinned[id] = { x: Math.round(p.x), y: Math.round(p.y), pinned: true };
+  try {
+    localStorage.setItem(POS_KEY, JSON.stringify(pinned));
+  } catch (e) {
+    /* private mode etc. */
+  }
+}
+
+function linkQuality(link) {
+  const qs = [link.fwd?.quality, link.rev?.quality].filter((q) => q !== undefined && q !== null);
+  return qs.length ? Math.min(...qs) : null;
+}
+
+function linkRssi(link) {
+  const rs = [link.fwd?.rssi, link.rev?.rssi].filter((r) => typeof r === "number" && r !== 127 && r < 0);
+  return rs.length ? Math.min(...rs) : null;
+}
+
+function shortId(node) {
+  if (node.ext_address) return node.ext_address.slice(0, 4) + "…" + node.ext_address.slice(-4);
+  return node.rloc16 || node.id;
+}
+
+class ThreadMapView extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._pos = loadPositions();
+    this._payload = null;
+    this._selected = null; // {type: "node"|"link", id}
+    this._error = null;
+    this._busy = false;
+    this._drag = null;
+    this._built = false;
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first && this.isConnected) this._subscribe();
+  }
+
+  set entryId(id) {
+    this._entryId = id;
+  }
+
+  connectedCallback() {
+    if (!this._built) this._build();
+    if (this._hass && !this._unsubP) this._subscribe();
+    this._timer = setInterval(() => this._renderToolbar(), 30000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    if (this._unsubP) {
+      this._unsubP.then((unsub) => unsub && unsub()).catch(() => {});
+      this._unsubP = null;
+    }
+  }
+
+  get t() {
+    return I18N[lang(this._hass)];
+  }
+
+  _subscribe() {
+    const msg = { type: "thread_map/subscribe" };
+    if (this._entryId) msg.entry_id = this._entryId;
+    this._unsubP = this._hass.connection
+      .subscribeMessage((payload) => {
+        this._payload = payload;
+        this._error = null;
+        this._layout();
+        this._render();
+      }, msg)
+      .catch((err) => {
+        this._error = err?.code === "not_found" ? this.t.not_setup : err?.message || String(err);
+        this._unsubP = null;
+        this._render();
+      });
+  }
+
+  async _refresh() {
+    if (this._busy) return;
+    this._busy = true;
+    this._renderToolbar();
+    try {
+      await this._hass.callWS({ type: "thread_map/refresh", ...(this._entryId ? { entry_id: this._entryId } : {}) });
+    } catch (err) {
+      this._error = err?.message || String(err);
+    }
+    this._busy = false;
+    this._renderToolbar();
+  }
+
+  _build() {
+    this._built = true;
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host { display: block; height: 100%; color: var(--primary-text-color); font-family: var(--paper-font-body1_-_font-family, inherit); }
+        .wrap { display: flex; flex-direction: column; height: 100%; min-height: 240px; }
+        .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; font-size: 14px; border-bottom: 1px solid var(--divider-color); }
+        .toolbar .title { font-weight: 500; }
+        .toolbar .muted { color: var(--secondary-text-color); }
+        .toolbar .warn { color: var(--warning-color, #fb8c00); cursor: help; }
+        .toolbar .spacer { flex: 1; }
+        button { font: inherit; color: var(--primary-color); background: none; border: 1px solid var(--divider-color); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+        button:disabled { opacity: .5; cursor: default; }
+        .main { position: relative; flex: 1; display: flex; min-height: 0; }
+        svg { flex: 1; width: 100%; height: 100%; touch-action: none; user-select: none; }
+        .details { width: 300px; max-width: 45%; overflow: auto; border-left: 1px solid var(--divider-color); padding: 8px 12px; font-size: 13px; background: var(--card-background-color, var(--primary-background-color)); }
+        .details h3 { margin: 4px 0 8px; font-size: 15px; font-weight: 500; display: flex; justify-content: space-between; gap: 8px; }
+        .details table { border-collapse: collapse; width: 100%; }
+        .details td { padding: 2px 4px; vertical-align: top; }
+        .details td:first-child { color: var(--secondary-text-color); white-space: nowrap; }
+        .details .link { padding: 4px 0; border-top: 1px solid var(--divider-color); }
+        .details a { color: var(--primary-color); }
+        .close { border: none; padding: 0 4px; font-size: 18px; line-height: 1; color: var(--secondary-text-color); }
+        .msg { padding: 24px; color: var(--secondary-text-color); }
+        .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 12px; font-size: 12px; color: var(--secondary-text-color); border-top: 1px solid var(--divider-color); }
+        .legend i { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 4px; }
+        .node { cursor: grab; }
+        .node text { font-size: 11px; fill: var(--primary-text-color); text-anchor: middle; pointer-events: none; }
+        .node text.sub { font-size: 9px; fill: var(--secondary-text-color); }
+        .node.sel .shape { stroke: var(--accent-color, #ff9800); stroke-width: 3; }
+        .lnk { cursor: pointer; }
+        .lnk text { font-size: 9px; fill: var(--secondary-text-color); text-anchor: middle; }
+        .lnk.sel line.vis { stroke-width: 5; }
+        @media (max-width: 600px) { .main { flex-direction: column; } .details { width: auto; max-width: none; max-height: 40%; border-left: none; border-top: 1px solid var(--divider-color); } }
+      </style>
+      <div class="wrap">
+        <div class="toolbar"></div>
+        <div class="main"><svg xmlns="http://www.w3.org/2000/svg"></svg></div>
+        <div class="legend"></div>
+      </div>`;
+    this._svg = this.shadowRoot.querySelector("svg");
+    this._svg.addEventListener("pointerdown", (e) => this._onDown(e));
+    this._svg.addEventListener("pointermove", (e) => this._onMove(e));
+    this._svg.addEventListener("pointerup", (e) => this._onUp(e));
+    this._svg.addEventListener("pointercancel", (e) => this._onUp(e));
+    this._svg.addEventListener("dblclick", (e) => this._onDbl(e));
+    this.shadowRoot.querySelector(".toolbar").addEventListener("click", (e) => {
+      const action = e.target?.dataset?.action;
+      if (action === "refresh") this._refresh();
+      if (action === "reset") {
+        this._pos = {};
+        savePositions(this._pos);
+        this._layout(true);
+        this._render();
+      }
+    });
+  }
+
+  // ---------- layout ----------
+
+  _layout(full = false) {
+    const topo = this._payload?.topology;
+    if (!topo) return;
+    const nodes = topo.nodes;
+    const ids = new Set(nodes.map((n) => n.id));
+    for (const id of Object.keys(this._pos)) if (!ids.has(id) && !this._pos[id].pinned) delete this._pos[id];
+
+    const byRloc = {};
+    for (const n of nodes) if (n.rloc16) byRloc[n.rloc16] = n.id;
+    let fresh = 0;
+    nodes.forEach((n, i) => {
+      if (this._pos[n.id] && !full) return;
+      if (this._pos[n.id]?.pinned) return;
+      fresh++;
+      const parent = n.parent && this._pos[byRloc[n.parent]];
+      const angle = (2 * Math.PI * i) / Math.max(nodes.length, 1);
+      this._pos[n.id] = parent
+        ? { x: parent.x + 50 * Math.cos(angle * 7), y: parent.y + 50 * Math.sin(angle * 7) }
+        : { x: 160 * Math.cos(angle), y: 160 * Math.sin(angle) };
+    });
+    if (!fresh && !full) return;
+
+    const links = topo.links.filter((l) => this._pos[l.source] && this._pos[l.target]);
+    const P = nodes.map((n) => this._pos[n.id]);
+    for (let it = 0, temp = 30; it < 400; it++, temp *= 0.985) {
+      const disp = P.map(() => ({ x: 0, y: 0 }));
+      for (let a = 0; a < P.length; a++) {
+        for (let b = a + 1; b < P.length; b++) {
+          let dx = P[a].x - P[b].x, dy = P[a].y - P[b].y;
+          let d2 = dx * dx + dy * dy;
+          if (d2 < 1) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 1; }
+          const f = 9000 / d2, d = Math.sqrt(d2);
+          disp[a].x += (dx / d) * f; disp[a].y += (dy / d) * f;
+          disp[b].x -= (dx / d) * f; disp[b].y -= (dy / d) * f;
+        }
+      }
+      const index = new Map(nodes.map((n, i) => [n.id, i]));
+      for (const l of links) {
+        const a = index.get(l.source), b = index.get(l.target);
+        const dx = P[a].x - P[b].x, dy = P[a].y - P[b].y;
+        const d = Math.max(Math.sqrt(dx * dx + dy * dy), 0.01);
+        const target = l.kind === "child" ? 70 : 150;
+        const f = (d - target) * 0.08;
+        disp[a].x -= (dx / d) * f; disp[a].y -= (dy / d) * f;
+        disp[b].x += (dx / d) * f; disp[b].y += (dy / d) * f;
+      }
+      for (let i = 0; i < P.length; i++) {
+        if (P[i].pinned) continue;
+        disp[i].x -= P[i].x * 0.02; disp[i].y -= P[i].y * 0.02;
+        const len = Math.sqrt(disp[i].x ** 2 + disp[i].y ** 2) || 1;
+        const step = Math.min(len, temp);
+        P[i].x += (disp[i].x / len) * step;
+        P[i].y += (disp[i].y / len) * step;
+      }
+    }
+  }
+
+  // ---------- rendering ----------
+
+  _render() {
+    if (!this._built) this._build();
+    this._renderToolbar();
+    this._renderLegend();
+    const main = this.shadowRoot.querySelector(".main");
+    main.querySelector(".msg")?.remove();
+    const topo = this._payload?.topology;
+    if (!topo) {
+      this._svg.innerHTML = "";
+      const div = document.createElement("div");
+      div.className = "msg";
+      div.textContent = this._error || this._payload?.error || this.t.loading;
+      main.prepend(div);
+      this._renderDetails();
+      return;
+    }
+    this._renderGraph();
+    this._renderDetails();
+  }
+
+  _nodeName(node) {
+    return node?.name || shortId(node || {});
+  }
+
+  _roleText(node) {
+    const t = this.t;
+    let text = t[node.role] || node.role;
+    if (node.is_border_router) text += " · " + t.border_router;
+    return text;
+  }
+
+  _renderToolbar() {
+    const bar = this.shadowRoot.querySelector(".toolbar");
+    if (!bar) return;
+    const t = this.t;
+    const topo = this._payload?.topology;
+    const parts = [];
+    if (topo) {
+      const present = topo.nodes.filter((n) => n.status !== "missing");
+      const routers = present.filter((n) => n.role === "router" || n.role === "leader").length;
+      const children = present.filter((n) => n.role === "child").length;
+      parts.push(`<span class="title">${esc(topo.network?.name || "Thread")}</span>`);
+      parts.push(`<span class="muted">${routers} ${esc(t.routers)} · ${children} ${esc(t.children)}</span>`);
+      if (topo.collected_at) {
+        const rtf = new Intl.RelativeTimeFormat(lang(this._hass), { numeric: "auto" });
+        const mins = Math.round((topo.collected_at * 1000 - Date.now()) / 60000);
+        parts.push(`<span class="muted">${esc(t.updated)} ${esc(rtf.format(mins, "minute"))}</span>`);
+      }
+      const errs = (topo.errors || []).map((e) => {
+        const node = topo.nodes.find((n) => n.id === e.node);
+        const who = node ? this._nodeName(node) : e.rloc16 || e.source || "";
+        const what = t[e.error] || (e.error || "").replace(/^matter_error: /, "Matter: ");
+        return `${who}: ${what}`;
+      });
+      if (errs.length) parts.push(`<span class="warn" title="${esc(errs.join("\n"))}">⚠ ${errs.length}</span>`);
+    }
+    if (this._payload && !this._payload.last_update_success) {
+      parts.push(`<span class="warn" title="${esc(this._payload.error || "")}">⚠ ${esc(t.failed)}</span>`);
+    }
+    parts.push(`<span class="spacer"></span>`);
+    if (topo) parts.push(`<button data-action="reset" title="${esc(t.hint_drag)}">${esc(t.reset)}</button>`);
+    if (this._hass?.user?.is_admin) {
+      parts.push(`<button data-action="refresh" ${this._busy ? "disabled" : ""}>${this._busy ? "…" : esc(t.refresh)}</button>`);
+    }
+    bar.innerHTML = parts.join("");
+  }
+
+  _renderLegend() {
+    const t = this.t;
+    const el = this.shadowRoot.querySelector(".legend");
+    const q = [3, 2, 1, 0].map((n) => `<span><i style="background:${Q_COLORS[n]}"></i>${n}</span>`).join("");
+    el.innerHTML = `<span>${esc(t.legend_q)}:</span>${q}<span><i style="background:${Q_UNKNOWN}"></i>?</span>
+      <span>◆ ${esc(t.border_router)}</span><span>● ${esc(t.router)}</span><span>• ${esc(t.child)}</span>
+      <span>◎ ${esc(t.leader)}</span><span>M = Matter</span>`;
+  }
+
+  _renderGraph() {
+    const topo = this._payload.topology;
+    const pos = this._pos;
+    const xs = topo.nodes.map((n) => pos[n.id]?.x || 0), ys = topo.nodes.map((n) => pos[n.id]?.y || 0);
+    const pad = 60;
+    const minX = Math.min(...xs) - pad, maxX = Math.max(...xs) + pad, minY = Math.min(...ys) - pad, maxY = Math.max(...ys) + pad + 20;
+    this._svg.setAttribute("viewBox", `${minX} ${minY} ${Math.max(maxX - minX, 200)} ${Math.max(maxY - minY, 200)}`);
+
+    const sel = this._selected;
+    const lines = topo.links
+      .map((l, i) => {
+        const a = pos[l.source], b = pos[l.target];
+        if (!a || !b) return "";
+        const q = linkQuality(l);
+        const color = q === null ? Q_UNKNOWN : Q_COLORS[q];
+        const rssi = linkRssi(l);
+        const label = rssi !== null ? `${rssi} dBm` : q !== null ? `LQ ${q}` : "";
+        const dash = l.kind === "child" ? 'stroke-dasharray="5 4"' : "";
+        const width = l.kind === "child" ? 1.5 : 2.5;
+        const isSel = sel?.type === "link" && sel.id === i;
+        return `<g class="lnk${isSel ? " sel" : ""}" data-link="${i}">
+          <line class="hit" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="transparent" stroke-width="14"/>
+          <line class="vis" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${color}" stroke-width="${width}" ${dash}/>
+          <text x="${(a.x + b.x) / 2}" y="${(a.y + b.y) / 2 - 4}">${esc(label)}</text></g>`;
+      })
+      .join("");
+
+    const nodes = topo.nodes
+      .map((n) => {
+        const p = pos[n.id];
+        if (!p) return "";
+        const missing = n.status === "missing";
+        const fill = missing ? "none" : n.status === "unreachable" ? Q_UNKNOWN : n.matter ? "var(--primary-color)" : "var(--state-icon-color, #44739e)";
+        const stroke = missing ? `stroke="${Q_UNKNOWN}" stroke-dasharray="4 3" stroke-width="2"` : `stroke="var(--card-background-color, #fff)" stroke-width="2"`;
+        const big = n.role === "router" || n.role === "leader" || n.is_border_router;
+        const r = big ? 15 : 9;
+        const shape = n.is_border_router
+          ? `<rect class="shape" x="${-r}" y="${-r}" width="${2 * r}" height="${2 * r}" rx="5" transform="rotate(45)" fill="${fill}" ${stroke}/>`
+          : `<circle class="shape" r="${r}" fill="${fill}" ${stroke}/>`;
+        const leader = n.role === "leader" ? `<circle r="${r + 6}" fill="none" stroke="#fbc02d" stroke-width="2.5"/>` : "";
+        const self = n.is_self ? `<circle r="4" fill="var(--card-background-color, #fff)"/>` : "";
+        const matter = n.matter ? `<text y="4" style="fill:#fff;font-weight:bold;font-size:10px">M</text>` : "";
+        const isSel = sel?.type === "node" && sel.id === n.id;
+        const sub = missing ? this.t.missing : n.status === "unreachable" ? this.t.unreachable : "";
+        return `<g class="node${isSel ? " sel" : ""}" data-node="${esc(n.id)}" transform="translate(${p.x},${p.y})">
+          ${leader}${shape}${self}${matter}
+          <text y="${r + (n.role === "leader" ? 20 : 14)}">${esc(this._nodeName(n))}</text>
+          ${sub ? `<text class="sub" y="${r + (n.role === "leader" ? 31 : 25)}">${esc(sub)}</text>` : ""}</g>`;
+      })
+      .join("");
+
+    this._svg.innerHTML = `<g class="links">${lines}</g><g class="nodes">${nodes}</g>`;
+  }
+
+  _updatePositions() {
+    const topo = this._payload?.topology;
+    if (!topo) return;
+    for (const g of this._svg.querySelectorAll(".node")) {
+      const p = this._pos[g.dataset.node];
+      if (p) g.setAttribute("transform", `translate(${p.x},${p.y})`);
+    }
+    for (const g of this._svg.querySelectorAll(".lnk")) {
+      const l = topo.links[Number(g.dataset.link)];
+      const a = this._pos[l.source], b = this._pos[l.target];
+      for (const line of g.querySelectorAll("line")) {
+        line.setAttribute("x1", a.x); line.setAttribute("y1", a.y); line.setAttribute("x2", b.x); line.setAttribute("y2", b.y);
+      }
+      const text = g.querySelector("text");
+      text.setAttribute("x", (a.x + b.x) / 2); text.setAttribute("y", (a.y + b.y) / 2 - 4);
+    }
+  }
+
+  _renderDetails() {
+    const main = this.shadowRoot.querySelector(".main");
+    main.querySelector(".details")?.remove();
+    const topo = this._payload?.topology;
+    const sel = this._selected;
+    if (!topo || !sel) return;
+    const t = this.t;
+    const byId = Object.fromEntries(topo.nodes.map((n) => [n.id, n]));
+    const div = document.createElement("div");
+    div.className = "details";
+    const rows = (pairs) =>
+      `<table>${pairs.filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join("")}</table>`;
+    const dirText = (d) => {
+      if (!d || (d.quality == null && d.rssi == null)) return null;
+      const bits = [];
+      if (d.quality != null) bits.push(`LQ ${esc(d.quality)}`);
+      if (typeof d.rssi === "number" && d.rssi < 0) bits.push(`${esc(d.rssi)} dBm`);
+      if (d.link_margin != null) bits.push(`${esc(t.margin)} ${esc(d.link_margin)} dB`);
+      if (d.frame_error_rate != null || d.message_error_rate != null) bits.push(`${esc(t.errors_rate)} ${esc(d.frame_error_rate ?? "–")}/${esc(d.message_error_rate ?? "–")}`);
+      bits.push(`<span style="color:var(--secondary-text-color)">(${esc(d.measured ? t.measured : t.reported)})</span>`);
+      return bits.join(" · ");
+    };
+    const linkBlock = (l) => {
+      const a = byId[l.source], b = byId[l.target];
+      return `<div class="link">${rows([
+        [`${this._nodeName(b)} → ${this._nodeName(a)}`, dirText(l.rev)],
+        [`${this._nodeName(a)} → ${this._nodeName(b)}`, dirText(l.fwd)],
+        [t.timeout, l.child_timeout != null ? `${esc(l.child_timeout)} s` : null],
+        [t.via, esc((l.sources || []).join(", "))],
+      ])}</div>`;
+    };
+
+    if (sel.type === "node") {
+      const n = byId[sel.id];
+      if (!n) { this._selected = null; return; }
+      const time = n.last_seen ? new Date(n.last_seen * 1000).toLocaleString(this._hass?.locale?.language) : null;
+      const deviceLink = n.matter?.ha_device_id ? ` · <a href="/config/devices/device/${esc(n.matter.ha_device_id)}" target="_top">${esc(t.device)}</a>` : "";
+      const role = esc(this._roleText(n)) + (n.child_type ? ` (${esc(t[n.child_type] || n.child_type)})` : "") + (n.is_self ? ` – ${esc(t.self)}` : "");
+      const links = topo.links.filter((l) => l.source === n.id || l.target === n.id);
+      div.innerHTML = `<h3><span>${esc(this._nodeName(n))}</span><button class="close" title="${esc(t.close)}">×</button></h3>
+        ${rows([
+          [t.role, role],
+          [t.status, esc(t[n.status] || n.status)],
+          [t.name_source, n.name_source ? esc(t["src_" + n.name_source] || n.name_source) : null],
+          [t.thread, esc(n.thread_version)],
+          [t.ext, n.ext_address ? `<code>${esc(n.ext_address)}</code>` : null],
+          [t.rloc, n.rloc16 ? `<code>${esc(n.rloc16)}</code>` : null],
+          [t.router_id, n.router_id != null ? esc(n.router_id) : null],
+          [t.vendor, esc([n.vendor, n.model].filter(Boolean).join(" / "))],
+          [t.mdns_host, n.mdns?.server ? esc(n.mdns.server) : null],
+          [t.service, n.service ? `${esc(n.service.name)} (${esc(t["src_" + n.service.kind] || n.service.kind)})` : null],
+          [t.addresses, (n.addresses || []).length ? n.addresses.map((a) => `<code>${esc(a)}</code>`).join("<br>") : null],
+          [t.matter, n.matter ? `Node ${esc(n.matter.node_id)}${deviceLink}` : null],
+          [t.last_seen, n.status === "missing" ? esc(time) : null],
+        ])}
+        <h3 style="margin-top:12px">${esc(t.links)}</h3>
+        ${links.length ? links.map(linkBlock).join("") : esc(t.none)}`;
+    } else {
+      const l = topo.links[sel.id];
+      if (!l) { this._selected = null; return; }
+      div.innerHTML = `<h3><span>${esc(this._nodeName(byId[l.source]))} ↔ ${esc(this._nodeName(byId[l.target]))}</span><button class="close" title="${esc(t.close)}">×</button></h3>${linkBlock(l)}`;
+    }
+    div.querySelector(".close").addEventListener("click", () => {
+      this._selected = null;
+      this._renderGraph();
+      this._renderDetails();
+    });
+    main.appendChild(div);
+  }
+
+  // ---------- interaction ----------
+
+  _svgPoint(e) {
+    const pt = this._svg.createSVGPoint();
+    pt.x = e.clientX; pt.y = e.clientY;
+    return pt.matrixTransform(this._svg.getScreenCTM().inverse());
+  }
+
+  _onDown(e) {
+    const nodeEl = e.target.closest?.(".node");
+    const linkEl = e.target.closest?.(".lnk");
+    if (nodeEl) {
+      const id = nodeEl.dataset.node;
+      const p = this._svgPoint(e);
+      this._drag = { id, dx: this._pos[id].x - p.x, dy: this._pos[id].y - p.y, moved: false, x0: e.clientX, y0: e.clientY };
+      this._svg.setPointerCapture(e.pointerId);
+    } else if (linkEl) {
+      this._selected = { type: "link", id: Number(linkEl.dataset.link) };
+      this._renderGraph();
+      this._renderDetails();
+    }
+  }
+
+  _onMove(e) {
+    const d = this._drag;
+    if (!d) return;
+    if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
+    d.moved = true;
+    const p = this._svgPoint(e);
+    this._pos[d.id] = { x: p.x + d.dx, y: p.y + d.dy, pinned: true };
+    this._updatePositions();
+  }
+
+  _onUp(e) {
+    const d = this._drag;
+    if (!d) return;
+    this._drag = null;
+    try { this._svg.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    if (d.moved) {
+      savePositions(this._pos);
+      this._renderGraph();
+    } else {
+      this._selected = { type: "node", id: d.id };
+      this._renderGraph();
+      this._renderDetails();
+    }
+  }
+
+  _onDbl(e) {
+    const nodeEl = e.target.closest?.(".node");
+    if (!nodeEl) return;
+    const p = this._pos[nodeEl.dataset.node];
+    if (p) {
+      p.pinned = false;
+      savePositions(this._pos);
+    }
+  }
+}
+
+class ThreadMapPanel extends HTMLElement {
+  set hass(hass) {
+    this._hass = hass;
+    this._ensure();
+    this._view.hass = hass;
+    if (this._menu) this._menu.hass = hass;
+  }
+  set narrow(narrow) {
+    this._narrow = narrow;
+    if (this._menu) this._menu.narrow = narrow;
+  }
+  set panel(panel) {
+    this._panel = panel;
+    this._ensure();
+    this._view.entryId = panel?.config?.entry_id;
+  }
+  _ensure() {
+    if (this._view) return;
+    this.style.display = "flex";
+    this.style.flexDirection = "column";
+    this.style.height = "100%";
+    this.style.background = "var(--primary-background-color)";
+    const header = document.createElement("div");
+    header.style.cssText = "display:flex;align-items:center;height:56px;padding:0 4px;background:var(--app-header-background-color,var(--primary-color));color:var(--app-header-text-color,#fff);font-size:20px;";
+    this._menu = document.createElement("ha-menu-button");
+    this._menu.hass = this._hass;
+    this._menu.narrow = this._narrow;
+    const title = document.createElement("div");
+    title.textContent = "Thread Map";
+    title.style.marginLeft = "12px";
+    header.append(this._menu, title);
+    const body = document.createElement("div");
+    body.style.cssText = "flex:1;min-height:0;padding:8px;";
+    const card = document.createElement("ha-card");
+    card.style.cssText = "height:100%;overflow:hidden;";
+    this._view = document.createElement("thread-map-view");
+    card.appendChild(this._view);
+    body.appendChild(card);
+    this.append(header, body);
+  }
+}
+
+class ThreadMapCard extends HTMLElement {
+  setConfig(config) {
+    this._config = { height: 420, ...config };
+    if (this._view) this._apply();
+  }
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._view) {
+      this._card = document.createElement("ha-card");
+      this._view = document.createElement("thread-map-view");
+      this._card.appendChild(this._view);
+      this.appendChild(this._card);
+      this._apply();
+    }
+    this._view.hass = hass;
+  }
+  _apply() {
+    if (this._config.title) this._card.setAttribute("header", this._config.title);
+    else this._card.removeAttribute("header");
+    this._view.style.height = `${Number(this._config.height) || 420}px`;
+    if (this._config.entry_id) this._view.entryId = this._config.entry_id;
+  }
+  getCardSize() {
+    return Math.ceil((Number(this._config?.height) || 420) / 50);
+  }
+  getGridOptions() {
+    return { columns: 12, min_columns: 6, rows: Math.ceil((Number(this._config?.height) || 420) / 56) };
+  }
+  static getStubConfig() {
+    return { height: 420 };
+  }
+}
+
+if (!customElements.get("thread-map-view")) customElements.define("thread-map-view", ThreadMapView);
+if (!customElements.get("thread-map-panel")) customElements.define("thread-map-panel", ThreadMapPanel);
+if (!customElements.get("thread-map-card")) {
+  customElements.define("thread-map-card", ThreadMapCard);
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: "thread-map-card",
+    name: "Thread Map",
+    description: "Thread mesh with routers, end devices and link quality (thread_map integration).",
+  });
+  console.info(`%c THREAD-MAP %c ${TM_VERSION} `, "background:#43a047;color:#fff", "");
+}

@@ -1,7 +1,7 @@
 // Thread Map – panel (sidebar) and dashboard card for the thread_map integration.
 // No external libraries: small force layout in SVG, data via websocket "thread_map/subscribe".
 
-const TM_VERSION = "0.1.3";
+const TM_VERSION = "0.1.4";
 const POS_KEY = "thread-map-positions";
 
 const I18N = {
@@ -198,6 +198,8 @@ class ThreadMapView extends HTMLElement {
         .node.sel .shape { stroke: var(--accent-color, #ff9800); stroke-width: 3; }
         .lnk { cursor: pointer; }
         .lnk text { font-size: 9px; fill: var(--secondary-text-color); text-anchor: middle; }
+        /* halo in background colour: lines stay visible under the labels, text stays readable */
+        .node text, .lnk text { paint-order: stroke; stroke: var(--ha-card-background, var(--card-background-color, #fff)); stroke-width: 4px; stroke-linejoin: round; }
         .lnk.sel line.vis { stroke-width: 5; }
         @media (max-width: 600px) { .main { flex-direction: column; } .details { width: auto; max-width: none; max-height: 40%; border-left: none; border-top: 1px solid var(--divider-color); } }
       </style>

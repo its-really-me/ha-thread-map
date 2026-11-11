@@ -1,7 +1,7 @@
 // Thread Map – panel (sidebar) and dashboard card for the thread_map integration.
 // No external libraries: small force layout in SVG, data via websocket "thread_map/subscribe".
 
-const TM_VERSION = "0.1.2";
+const TM_VERSION = "0.1.3";
 const POS_KEY = "thread-map-positions";
 
 const I18N = {
@@ -21,7 +21,7 @@ const I18N = {
     src_manual: "own list", src_matter: "Matter", src_mdns: "mDNS", src_vendor: "diagnostics", src_homekit: "HomeKit",
     service: "Service", addresses: "IPv6 (OMR)",
     no_response: "does not answer diagnostic queries", matter_server_too_old: "Matter server too old for topology",
-    hint_drag: "Drag nodes to arrange them, double-click to release.", close: "Close",
+    hint_drag: "Drag nodes to arrange them, double-click to release. Mouse wheel zooms, dragging the background moves the view.", close: "Close",
     legend_q: "Link quality", child_link: "end device link", mdns_host: "mDNS host",
     via: "Source", timeout: "Child timeout",
   },
@@ -41,7 +41,7 @@ const I18N = {
     src_manual: "eigener Liste", src_matter: "Matter", src_mdns: "mDNS", src_vendor: "Diagnose", src_homekit: "HomeKit",
     service: "Dienst", addresses: "IPv6 (OMR)",
     no_response: "antwortet nicht auf Diagnoseabfragen", matter_server_too_old: "Matter Server zu alt für Topologie",
-    hint_drag: "Knoten zum Anordnen ziehen, Doppelklick löst sie wieder.", close: "Schließen",
+    hint_drag: "Knoten zum Anordnen ziehen, Doppelklick löst sie wieder. Mausrad zoomt, Ziehen auf freier Fläche verschiebt die Ansicht.", close: "Schließen",
     legend_q: "Verbindungsqualität", child_link: "Endgeräte-Verbindung", mdns_host: "mDNS-Host",
     via: "Quelle", timeout: "Kind-Timeout",
   },
@@ -117,12 +117,14 @@ class ThreadMapView extends HTMLElement {
 
   connectedCallback() {
     if (!this._built) this._build();
+    else this._resize?.observe(this.shadowRoot.querySelector(".canvas"));
     if (this._hass && !this._unsubP) this._subscribe();
     this._timer = setInterval(() => this._renderToolbar(), 30000);
   }
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    this._resize?.disconnect();
     if (this._unsubP) {
       this._unsubP.then((unsub) => unsub && unsub()).catch(() => {});
       this._unsubP = null;
@@ -176,8 +178,9 @@ class ThreadMapView extends HTMLElement {
         .toolbar .spacer { flex: 1; }
         button { font: inherit; color: var(--primary-color); background: none; border: 1px solid var(--divider-color); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
         button:disabled { opacity: .5; cursor: default; }
-        .main { position: relative; flex: 1; display: flex; min-height: 0; }
-        svg { flex: 1; width: 100%; height: 100%; touch-action: none; user-select: none; }
+        .main { position: relative; flex: 1; display: flex; min-height: 0; overflow: hidden; }
+        .canvas { position: relative; flex: 1; min-width: 0; min-height: 0; }
+        svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; user-select: none; cursor: move; }
         .details { width: 300px; max-width: 45%; overflow: auto; border-left: 1px solid var(--divider-color); padding: 8px 12px; font-size: 13px; background: var(--card-background-color, var(--primary-background-color)); }
         .details h3 { margin: 4px 0 8px; font-size: 15px; font-weight: 500; display: flex; justify-content: space-between; gap: 8px; }
         .details table { border-collapse: collapse; width: 100%; }
@@ -200,7 +203,7 @@ class ThreadMapView extends HTMLElement {
       </style>
       <div class="wrap">
         <div class="toolbar"></div>
-        <div class="main"><svg xmlns="http://www.w3.org/2000/svg"></svg></div>
+        <div class="main"><div class="canvas"><svg xmlns="http://www.w3.org/2000/svg"></svg></div></div>
         <div class="legend"></div>
       </div>`;
     this._svg = this.shadowRoot.querySelector("svg");
@@ -209,10 +212,14 @@ class ThreadMapView extends HTMLElement {
     this._svg.addEventListener("pointerup", (e) => this._onUp(e));
     this._svg.addEventListener("pointercancel", (e) => this._onUp(e));
     this._svg.addEventListener("dblclick", (e) => this._onDbl(e));
+    this._svg.addEventListener("wheel", (e) => this._onWheel(e), { passive: false });
+    this._resize = new ResizeObserver(() => this._applyView());
+    this._resize.observe(this.shadowRoot.querySelector(".canvas"));
     this.shadowRoot.querySelector(".toolbar").addEventListener("click", (e) => {
       const action = e.target?.dataset?.action;
       if (action === "refresh") this._refresh();
       if (action === "reset") {
+        this._view = null;
         this._pos = {};
         savePositions(this._pos);
         this._layout(true);
@@ -361,10 +368,6 @@ class ThreadMapView extends HTMLElement {
   _renderGraph() {
     const topo = this._payload.topology;
     const pos = this._pos;
-    const xs = topo.nodes.map((n) => pos[n.id]?.x || 0), ys = topo.nodes.map((n) => pos[n.id]?.y || 0);
-    const pad = 60;
-    const minX = Math.min(...xs) - pad, maxX = Math.max(...xs) + pad, minY = Math.min(...ys) - pad, maxY = Math.max(...ys) + pad + 20;
-    this._svg.setAttribute("viewBox", `${minX} ${minY} ${Math.max(maxX - minX, 200)} ${Math.max(maxY - minY, 200)}`);
 
     const sel = this._selected;
     const lines = topo.links
@@ -410,6 +413,41 @@ class ThreadMapView extends HTMLElement {
       .join("");
 
     this._svg.innerHTML = `<g class="links">${lines}</g><g class="nodes">${nodes}</g>`;
+    this._applyView();
+  }
+
+  // Graph units are pixels. Without user zoom the graph is centered and only shrunk if it does not fit.
+  _fitView() {
+    const topo = this._payload?.topology;
+    const w = this._svg.clientWidth || 600, h = this._svg.clientHeight || 400;
+    const pts = (topo?.nodes || []).map((n) => this._pos[n.id]).filter(Boolean);
+    if (!pts.length) return { cx: 0, cy: 0, scale: 1 };
+    const pad = 70;
+    const minX = Math.min(...pts.map((p) => p.x)) - pad, maxX = Math.max(...pts.map((p) => p.x)) + pad;
+    const minY = Math.min(...pts.map((p) => p.y)) - pad, maxY = Math.max(...pts.map((p) => p.y)) + pad + 20;
+    const scale = Math.min(1, w / (maxX - minX), h / (maxY - minY));
+    return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, scale };
+  }
+
+  _applyView() {
+    if (!this._svg) return;
+    const w = this._svg.clientWidth, h = this._svg.clientHeight;
+    if (!w || !h) return;
+    const v = this._view || this._fitView();
+    this._scale = v.scale;
+    this._svg.setAttribute("viewBox", `${v.cx - w / 2 / v.scale} ${v.cy - h / 2 / v.scale} ${w / v.scale} ${h / v.scale}`);
+  }
+
+  _onWheel(e) {
+    if (!this._payload?.topology) return;
+    e.preventDefault();
+    const v = this._view || this._fitView();
+    const rect = this._svg.getBoundingClientRect();
+    const sx = e.clientX - rect.left - rect.width / 2, sy = e.clientY - rect.top - rect.height / 2;
+    const wx = v.cx + sx / v.scale, wy = v.cy + sy / v.scale; // point under the cursor stays put
+    const scale = Math.min(4, Math.max(0.15, v.scale * Math.exp(-e.deltaY * 0.0015)));
+    this._view = { cx: wx - sx / scale, cy: wy - sy / scale, scale };
+    this._applyView();
   }
 
   _updatePositions() {
@@ -514,16 +552,27 @@ class ThreadMapView extends HTMLElement {
     if (nodeEl) {
       const id = nodeEl.dataset.node;
       const p = this._svgPoint(e);
+      this._fitCache = this._view || this._fitView();
       this._drag = { id, dx: this._pos[id].x - p.x, dy: this._pos[id].y - p.y, moved: false, x0: e.clientX, y0: e.clientY };
       this._svg.setPointerCapture(e.pointerId);
     } else if (linkEl) {
       this._selected = { type: "link", id: Number(linkEl.dataset.link) };
       this._renderGraph();
       this._renderDetails();
+    } else if (this._payload?.topology) {
+      const v = this._view || this._fitView();
+      this._pan = { x0: e.clientX, y0: e.clientY, cx: v.cx, cy: v.cy, scale: v.scale };
+      this._svg.setPointerCapture(e.pointerId);
     }
   }
 
   _onMove(e) {
+    const pan = this._pan;
+    if (pan) {
+      this._view = { cx: pan.cx - (e.clientX - pan.x0) / pan.scale, cy: pan.cy - (e.clientY - pan.y0) / pan.scale, scale: pan.scale };
+      this._applyView();
+      return;
+    }
     const d = this._drag;
     if (!d) return;
     if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
@@ -534,12 +583,18 @@ class ThreadMapView extends HTMLElement {
   }
 
   _onUp(e) {
+    if (this._pan) {
+      this._pan = null;
+      try { this._svg.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      return;
+    }
     const d = this._drag;
     if (!d) return;
     this._drag = null;
     try { this._svg.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     if (d.moved) {
       savePositions(this._pos);
+      this._view = this._view || { cx: this._fitCache?.cx ?? 0, cy: this._fitCache?.cy ?? 0, scale: this._scale || 1 };
       this._renderGraph();
     } else {
       this._selected = { type: "node", id: d.id };
@@ -579,7 +634,8 @@ class ThreadMapPanel extends HTMLElement {
     if (this._view) return;
     this.style.display = "flex";
     this.style.flexDirection = "column";
-    this.style.height = "100%";
+    this.style.height = "100vh";
+    this.style.boxSizing = "border-box";
     this.style.background = "var(--primary-background-color)";
     const header = document.createElement("div");
     header.style.cssText = "display:flex;align-items:center;height:56px;padding:0 4px;background:var(--app-header-background-color,var(--primary-color));color:var(--app-header-text-color,#fff);font-size:20px;";

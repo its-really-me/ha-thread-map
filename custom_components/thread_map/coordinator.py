@@ -213,11 +213,18 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return None, f"matter_error: {err!r}"
 
         dev_reg = dr.async_get(self.hass)
+        matter_entry_id = matter.config_entry.entry_id
+        # async_get_device stops working in HA 2027.8; the replacement may be missing in older supported versions (min. 2026.9)
+        by_identifier = getattr(dev_reg, "async_get_device_by_identifier", None)
         nodes = []
         for node in topology.nodes:
             data = dataclasses.asdict(node)
             if node.node_id is not None:
-                device = dev_reg.async_get_device(identifiers={get_node_device_identifier(info, node.node_id)})
+                identifier = get_node_device_identifier(info, node.node_id)
+                if by_identifier is not None:
+                    device = by_identifier(identifier, matter_entry_id)
+                else:
+                    device = dev_reg.async_get_device(identifiers={identifier})
                 if device:
                     data["ha_device_id"] = device.id
                     data["ha_name"] = device.name_by_user or device.name

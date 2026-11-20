@@ -1,7 +1,7 @@
 // Thread Map – panel (sidebar) and dashboard card for the thread_map integration.
 // No external libraries: small force layout in SVG, data via websocket "thread_map/subscribe".
 
-const TM_VERSION = "0.1.6";
+const TM_VERSION = "0.1.7";
 const POS_KEY = "thread-map-positions";
 
 const I18N = {

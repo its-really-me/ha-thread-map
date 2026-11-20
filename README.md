@@ -3,7 +3,7 @@
 A map of your Thread mesh: routers, border routers, end devices and the link quality between them.
 It is similar to [Zigbee Map](https://codeberg.org/dan-danache/ha-zigbee-map), but for Thread.
 
-Status: **early test version (0.1)**.
+Status: **early test version (0.1.8)**.
 
 ## What it shows
 
@@ -12,11 +12,28 @@ Status: **early test version (0.1)**.
 - **Roles**: leader, router, border router and end device. End devices are shown as full, always-on or sleepy.
 - **Link quality per direction** (Thread LQ 0–3). Signal strength (dBm), link margin and error rates are shown
   where a Thread 1.4 router measures them (e.g. a current OpenThread Border Router).
-- **Names** from three sources, in this order:
+- **Names** from these sources, in this order:
   1. Your own list (options)
   2. The Home Assistant device name of Matter devices
   3. The mDNS name of border routers (e.g. "Shapes 12AB")
+  4. The HomeKit name of HomeKit-over-Thread devices (e.g. "Nanoleaf A19 3C7Q"). It stays the same when a
+     device re-joins with a new address, so the device is recognised again.
+  5. Manufacturer and model from the diagnostics
 - **Problems**: routers that stop answering are marked. Nodes that disappeared stay on the map as "gone" for 24 h.
+  If an update fails, the reason is shown above the map.
+
+## Tabs
+
+- **Map**: the mesh. Click a node or a link for details; nodes can be dragged, their positions are remembered per
+  browser. Double-click releases a node. Mouse wheel zooms, dragging the background moves the view.
+- **Devices**: all nodes as a table with name, MAC (extended address), type (manufacturer and model), area,
+  protocol (Matter, HomeKit) and Thread role. Click a column header to sort, use the search field to filter.
+  Clicking a row opens the device on the map. The area is the Home Assistant area of Matter devices; devices
+  that are not in Home Assistant (e.g. paired only with Apple Home) have none.
+- **About**: version, developer, license, libraries and data sources.
+
+The interface is in German and English and follows the language of your Home Assistant profile (other languages
+fall back to English).
 
 The map is available in the sidebar ("Thread Map") and as a dashboard card:
 
@@ -26,14 +43,17 @@ title: Thread       # optional
 height: 420         # optional, px
 ```
 
-Nodes can be dragged; their positions are remembered per browser. Double-click releases a node.
-
 ## Requirements
 
 - Home Assistant 2026.9 or newer
 - An **OpenThread Border Router with the REST API under `/api/`** (`/api/node`, `/api/actions`,
   `/api/diagnostics`). This is ot-br-posix from 2025 on, e.g. the Docker image `openthread/border-router` or a
   current OTBR add-on. Home Assistant reaches it through the URL of the "Open Thread Border Router" integration.
+
+  The border router's own state (role, RLOC16, network name, leader) is read from the older `/node` endpoint.
+  Some ot-br-posix versions serve `/api/node` as a snapshot from the agent's start that is never refreshed:
+  after a restart it keeps reporting `"state": "disabled"` although the border router is a router again.
+  If the agent has no `/node` endpoint, `/api/node` is used.
 - Optional: the Matter integration with an OHF Matter Server that provides the network topology (schema 13+,
   e.g. matter.js server 1.5). It is used for names; without it the map works the same.
 
@@ -56,7 +76,8 @@ HACS (custom repository): add this repository as type *Integration*, install "Th
 Assistant. Then go to *Settings → Devices & services → Add integration → Thread Map*.
 
 Manual: copy `custom_components/thread_map` to `/config/custom_components/` and restart.
-`scripts/deploy-k8s.sh` does this for Home Assistant running on Kubernetes.
+For Home Assistant on Kubernetes, `scripts/deploy-k8s.sh <ssh-host> [namespace] [deployment] [container]` copies it
+into the pod; restart Home Assistant afterwards (`kubectl rollout restart`).
 
 ## Options
 
@@ -65,11 +86,19 @@ Manual: copy `custom_components/thread_map` to `/config/custom_components/` and 
 | Update interval | Minutes between updates (1–60, default 5) |
 | Ask end devices for their address | See above; off = end devices of older parents stay anonymous |
 | Show in sidebar | Off = only the dashboard card |
-| Own names | One line per device: `extended-address = Name` |
+| Own names | One line per device: `extended-address = Name` or `HomeKit name = Name`; `#` starts a comment |
 
 ## Development
 
 `python3 tests/test_topology.py` tests the merging of the sources without Home Assistant.
+
+The card (`custom_components/thread_map/frontend/thread-map.js`) is a single file without external libraries or a
+build step. Its URL carries the integration version, so raise `version` in `manifest.json` together with
+`TM_VERSION` to make browsers load a changed card.
+
+## Contact
+
+Kai Steuernagel · [www.steuernagel.net](https://www.steuernagel.net)
 
 ## License
 

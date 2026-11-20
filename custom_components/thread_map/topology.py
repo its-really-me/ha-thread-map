@@ -296,6 +296,8 @@ def build_topology(
                 }
                 if mnode.get("ha_name"):
                     node["matter_name"] = mnode["ha_name"]
+                if mnode.get("ha_area"):
+                    node["area"] = mnode["ha_area"]
             if mnode.get("vendor_name") and not node.get("vendor"):
                 node["vendor"] = mnode["vendor_name"]
             if mnode.get("model_name") and not node.get("model"):

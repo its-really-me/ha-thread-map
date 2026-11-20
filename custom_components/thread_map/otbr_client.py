@@ -18,7 +18,16 @@ JSONAPI = "application/vnd.api+json"
 
 
 class OtbrError(Exception):
-    """OTBR REST API not reachable or returned an error."""
+    """OTBR REST API not reachable or returned an error.
+
+    `code` and `params` let the card show a translated message (I18N key "err_<code>");
+    the English message stays for logs and bug reports.
+    """
+
+    def __init__(self, message: str, code: str = "otbr", **params: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.params = params
 
 
 class OtbrRestClient:
@@ -47,10 +56,12 @@ class OtbrRestClient:
                 if resp.status == 204:
                     return None
                 if resp.status >= 400:
-                    raise OtbrError(f"{method} {path}: HTTP {resp.status}")
+                    raise OtbrError(f"{method} {path}: HTTP {resp.status}", "http", status=resp.status)
                 return await resp.json(content_type=None)
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise OtbrError(f"{method} {path}: {err!r}") from err
+        except ValueError as err:  # answer is not JSON
+            raise OtbrError(f"{method} {path}: {err!r}", "bad_answer") from err
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise OtbrError(f"{method} {path}: {err!r}", "unreachable") from err
 
     async def get_node(self) -> dict[str, Any]:
         """Return the border router's own node info (rloc16, extAddress, networkName, leaderData, ...).
@@ -63,7 +74,7 @@ class OtbrRestClient:
         try:
             node = resp["data"]["attributes"]
         except (KeyError, TypeError) as err:
-            raise OtbrError("/api/node: unexpected answer (REST API too old?)") from err
+            raise OtbrError("/api/node: unexpected answer (REST API too old?)", "bad_answer") from err
         try:
             legacy = await self._request("GET", "/node", accept="application/json")
         except OtbrError as err:
@@ -89,7 +100,7 @@ class OtbrRestClient:
         try:
             action_id = resp["data"][0]["id"]
         except (KeyError, IndexError, TypeError) as err:
-            raise OtbrError("/api/actions: unexpected answer") from err
+            raise OtbrError("/api/actions: unexpected answer", "bad_answer") from err
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout + 5

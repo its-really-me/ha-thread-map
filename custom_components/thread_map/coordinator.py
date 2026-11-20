@@ -11,7 +11,7 @@ from typing import Any
 from homeassistant.components.thread.discovery import ThreadRouterDiscovery, ThreadRouterDiscoveryData
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import area_registry as ar, device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -134,12 +134,15 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         node = await client.get_node()
         own_rloc = norm_rloc(node.get("rloc16"))
         if not own_rloc or node.get("state") in ("disabled", "detached"):
-            raise OtbrError(f"border router is not attached to a Thread network (state {node.get('state')})")
+            state = node.get("state")
+            raise OtbrError(
+                f"border router is not attached to a Thread network (state {state})", "not_attached", state=state
+            )
 
         routers: dict[str, dict[str, Any]] = {}
         own = await client.diagnose(own_rloc, DIAG_BASE_TYPES + DIAG_VERSION_TYPES + DIAG_RICH_TYPES, DIAG_TIMEOUT)
         if own is None:
-            raise OtbrError("border router did not answer its own diagnostic query")
+            raise OtbrError("border router did not answer its own diagnostic query", "no_own_answer")
         routers[own_rloc] = own
         # Thread versions of our direct neighbors (Thread 1.4 neighbor table) save a request each
         versions = {
@@ -213,6 +216,7 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return None, f"matter_error: {err!r}"
 
         dev_reg = dr.async_get(self.hass)
+        area_reg = ar.async_get(self.hass)
         matter_entry_id = matter.config_entry.entry_id
         # async_get_device stops working in HA 2027.8; the replacement may be missing in older supported versions (min. 2026.9)
         by_identifier = getattr(dev_reg, "async_get_device_by_identifier", None)
@@ -228,5 +232,7 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if device:
                     data["ha_device_id"] = device.id
                     data["ha_name"] = device.name_by_user or device.name
+                    if device.area_id and (area := area_reg.async_get_area(device.area_id)):
+                        data["ha_area"] = area.name
             nodes.append(data)
         return {"nodes": nodes, "connections": [dataclasses.asdict(c) for c in topology.connections]}, None

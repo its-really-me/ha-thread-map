@@ -1,8 +1,13 @@
 // Thread Map – panel (sidebar) and dashboard card for the thread_map integration.
 // No external libraries: small force layout in SVG, data via websocket "thread_map/subscribe".
 
-const TM_VERSION = "0.1.7";
+const TM_VERSION = "0.1.8";
 const POS_KEY = "thread-map-positions";
+const TAB_KEY = "thread-map-tab";
+const TABS = ["map", "devices", "about"];
+
+// Shown in the "About" tab. An empty name is left out.
+const DEVELOPER = { name: "Kai Steuernagel", web: "https://www.steuernagel.net" };
 
 const I18N = {
   en: {
@@ -24,6 +29,18 @@ const I18N = {
     hint_drag: "Drag nodes to arrange them, double-click to release. Mouse wheel zooms, dragging the background moves the view.", close: "Close",
     legend_q: "Link quality", child_link: "end device link", mdns_host: "mDNS host",
     via: "Source", timeout: "Child timeout",
+    err_not_attached: "the border router is not connected to a Thread network (state {state})",
+    err_no_own_answer: "the border router does not answer its own diagnostic query",
+    err_unreachable: "OTBR REST API not reachable",
+    err_http: "OTBR REST API answered with HTTP {status}",
+    err_bad_answer: "unexpected answer from the OTBR REST API (version too old?)",
+    tab_map: "Map", tab_devices: "Devices", tab_about: "About",
+    col_name: "Name", col_mac: "MAC (extended address)", col_type: "Type", col_area: "Area",
+    col_protocol: "Protocol", col_role: "Thread role", search: "Search …", no_devices: "No devices found.",
+    about_text: "Shows the Thread mesh of your network: routers, end devices and how well they reach each other. The data comes from the OpenThread Border Router, Matter and mDNS.",
+    version: "Version", developer: "Developer", email: "E-mail", web: "Web", license: "License",
+    libraries: "Libraries", libraries_none: "none – only Home Assistant and the browser's built-in functions",
+    sources: "Data sources", sources_text: "OpenThread Border Router (REST API), Home Assistant: Thread, Matter, Zeroconf (mDNS)",
   },
   de: {
     leader: "Leader", router: "Router", child: "Endgerät", unknown: "Unbekannt",
@@ -44,6 +61,18 @@ const I18N = {
     hint_drag: "Knoten zum Anordnen ziehen, Doppelklick löst sie wieder. Mausrad zoomt, Ziehen auf freier Fläche verschiebt die Ansicht.", close: "Schließen",
     legend_q: "Verbindungsqualität", child_link: "Endgeräte-Verbindung", mdns_host: "mDNS-Host",
     via: "Quelle", timeout: "Kind-Timeout",
+    err_not_attached: "Border Router ist mit keinem Thread-Netz verbunden (Status {state})",
+    err_no_own_answer: "Border Router antwortet nicht auf seine eigene Diagnoseabfrage",
+    err_unreachable: "OTBR-REST-API nicht erreichbar",
+    err_http: "OTBR-REST-API antwortet mit HTTP {status}",
+    err_bad_answer: "unerwartete Antwort der OTBR-REST-API (Version zu alt?)",
+    tab_map: "Karte", tab_devices: "Geräte", tab_about: "Info",
+    col_name: "Name", col_mac: "MAC (erw. Adresse)", col_type: "Typ", col_area: "Bereich",
+    col_protocol: "Protokoll", col_role: "Thread-Rolle", search: "Suchen …", no_devices: "Keine Geräte gefunden.",
+    about_text: "Zeigt das Thread-Netz: Router, Endgeräte und wie gut sie einander erreichen. Die Daten kommen vom OpenThread Border Router, von Matter und aus mDNS.",
+    version: "Version", developer: "Entwickler", email: "E-Mail", web: "Web", license: "Lizenz",
+    libraries: "Bibliotheken", libraries_none: "keine – nur Home Assistant und eingebaute Funktionen des Browsers",
+    sources: "Datenquellen", sources_text: "OpenThread Border Router (REST-API), Home Assistant: Thread, Matter, Zeroconf (mDNS)",
   },
 };
 
@@ -52,6 +81,11 @@ const Q_UNKNOWN = "#9e9e9e";
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+// Fill "{name}" placeholders of a translation
+function fmt(text, params) {
+  return text.replace(/\{(\w+)\}/g, (m, key) => (params && params[key] != null ? String(params[key]) : m));
 }
 
 // "vor 9 Tagen" instead of "vor 12.635 Minuten": pick the largest fitting unit.
@@ -88,6 +122,33 @@ function savePositions(pos) {
   }
 }
 
+function loadTab() {
+  try {
+    const tab = localStorage.getItem(TAB_KEY);
+    return TABS.includes(tab) ? tab : "map";
+  } catch (e) {
+    return "map";
+  }
+}
+
+function saveTab(tab) {
+  try {
+    localStorage.setItem(TAB_KEY, tab);
+  } catch (e) {
+    /* private mode etc. */
+  }
+}
+
+const ROLE_ORDER = { leader: 0, router: 1, child: 2, unknown: 3 };
+
+// Protocols a device is known by, besides Thread itself
+function protocols(node) {
+  const list = [];
+  if (node.matter) list.push("Matter");
+  if (node.service?.kind === "homekit") list.push("HomeKit");
+  return list;
+}
+
 function linkQuality(link) {
   const qs = [link.fwd?.quality, link.rev?.quality].filter((q) => q !== undefined && q !== null);
   return qs.length ? Math.min(...qs) : null;
@@ -114,6 +175,9 @@ class ThreadMapView extends HTMLElement {
     this._busy = false;
     this._drag = null;
     this._built = false;
+    this._tab = loadTab();
+    this._sort = { key: "role", dir: 1 };
+    this._filter = "";
   }
 
   set hass(hass) {
@@ -213,11 +277,39 @@ class ThreadMapView extends HTMLElement {
         /* halo in background colour: lines stay visible under the labels, text stays readable */
         .node text, .lnk text { paint-order: stroke; stroke: var(--ha-card-background, var(--card-background-color, #fff)); stroke-width: 4px; stroke-linejoin: round; }
         .lnk.sel line.vis { stroke-width: 5; }
+        [hidden] { display: none !important; }
+        .tabs { display: flex; padding: 0 8px; border-bottom: 1px solid var(--divider-color); overflow-x: auto; }
+        .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 10px 14px; color: var(--secondary-text-color); font-weight: 500; }
+        .tabs button.active { color: var(--primary-color); border-bottom-color: var(--primary-color); }
+        .list { flex: 1; min-height: 0; display: flex; flex-direction: column; font-size: 14px; }
+        .list .filter { padding: 8px 12px; }
+        .list input { font: inherit; width: 100%; max-width: 320px; box-sizing: border-box; padding: 6px 10px; border: 1px solid var(--divider-color); border-radius: 6px; background: transparent; color: inherit; }
+        .list .rows { flex: 1; min-height: 0; overflow: auto; }
+        .list table { border-collapse: collapse; width: 100%; }
+        .list th, .list td { text-align: left; padding: 6px 12px; border-bottom: 1px solid var(--divider-color); white-space: nowrap; }
+        .list th { position: sticky; top: 0; z-index: 1; background: var(--ha-card-background, var(--card-background-color, var(--primary-background-color))); color: var(--secondary-text-color); font-weight: 500; cursor: pointer; user-select: none; }
+        .list th .dir { display: inline-block; width: 1em; }
+        .list tbody tr { cursor: pointer; }
+        .list tbody tr:hover { background: var(--secondary-background-color, rgba(127, 127, 127, .08)); }
+        .list tr.missing td, .list tr.unreachable td { color: var(--secondary-text-color); }
+        .list .state { font-size: 12px; color: var(--secondary-text-color); margin-left: 6px; }
+        .list code { font-size: 12px; }
+        .list .empty { padding: 24px 12px; color: var(--secondary-text-color); }
+        .about { flex: 1; min-height: 0; overflow: auto; padding: 16px; font-size: 14px; line-height: 1.5; }
+        .about h2 { margin: 0 0 4px; font-size: 18px; font-weight: 500; }
+        .about p { margin: 0 0 16px; color: var(--secondary-text-color); max-width: 60ch; }
+        .about table { border-collapse: collapse; }
+        .about td { padding: 4px 16px 4px 0; vertical-align: top; }
+        .about td:first-child { color: var(--secondary-text-color); white-space: nowrap; }
+        .about a { color: var(--primary-color); }
         @media (max-width: 600px) { .main { flex-direction: column; } .details { width: auto; max-width: none; max-height: 40%; border-left: none; border-top: 1px solid var(--divider-color); } }
       </style>
       <div class="wrap">
+        <div class="tabs" role="tablist"></div>
         <div class="toolbar"></div>
         <div class="main"><div class="canvas"><svg xmlns="http://www.w3.org/2000/svg"></svg></div></div>
+        <div class="list" hidden><div class="filter"><input type="search"></div><div class="rows"></div></div>
+        <div class="about" hidden></div>
         <div class="legend"></div>
       </div>`;
     this._svg = this.shadowRoot.querySelector("svg");
@@ -229,6 +321,30 @@ class ThreadMapView extends HTMLElement {
     this._svg.addEventListener("wheel", (e) => this._onWheel(e), { passive: false });
     this._resize = new ResizeObserver(() => this._applyView());
     this._resize.observe(this.shadowRoot.querySelector(".canvas"));
+    this.shadowRoot.querySelector(".tabs").addEventListener("click", (e) => {
+      const tab = e.target.closest?.("button")?.dataset?.tab;
+      if (tab && tab !== this._tab) this._showTab(tab);
+    });
+    const list = this.shadowRoot.querySelector(".list");
+    list.querySelector("input").addEventListener("input", (e) => {
+      this._filter = e.target.value;
+      this._renderList();
+    });
+    list.querySelector(".rows").addEventListener("click", (e) => {
+      const th = e.target.closest?.("th");
+      if (th) {
+        const key = th.dataset.key;
+        this._sort = { key, dir: this._sort.key === key ? -this._sort.dir : 1 };
+        this._renderList();
+        return;
+      }
+      const row = e.target.closest?.("tr[data-node]");
+      if (row) {
+        // Open the device on the map with its details
+        this._selected = { type: "node", id: row.dataset.node };
+        this._showTab("map");
+      }
+    });
     this.shadowRoot.querySelector(".toolbar").addEventListener("click", (e) => {
       const action = e.target?.dataset?.action;
       if (action === "refresh") this._refresh();
@@ -303,9 +419,25 @@ class ThreadMapView extends HTMLElement {
 
   // ---------- rendering ----------
 
+  _showTab(tab) {
+    this._tab = tab;
+    saveTab(tab);
+    this._render();
+  }
+
   _render() {
     if (!this._built) this._build();
+    const root = this.shadowRoot;
+    this._renderTabs();
     this._renderToolbar();
+    const tab = this._tab;
+    root.querySelector(".main").hidden = tab !== "map";
+    root.querySelector(".legend").hidden = tab !== "map";
+    root.querySelector(".list").hidden = tab !== "devices";
+    root.querySelector(".about").hidden = tab !== "about";
+    root.querySelector(".toolbar").hidden = tab === "about";
+    if (tab === "devices") return this._renderList();
+    if (tab === "about") return this._renderAbout();
     this._renderLegend();
     const main = this.shadowRoot.querySelector(".main");
     main.querySelector(".msg")?.remove();
@@ -314,13 +446,21 @@ class ThreadMapView extends HTMLElement {
       this._svg.innerHTML = "";
       const div = document.createElement("div");
       div.className = "msg";
-      div.textContent = this._error || this._payload?.error || this.t.loading;
+      div.textContent = this._error || this._errorText() || this.t.loading;
       main.prepend(div);
       this._renderDetails();
       return;
     }
     this._renderGraph();
     this._renderDetails();
+  }
+
+  // Translated reason of the last failed update; the English original stays in the tooltip
+  _errorText() {
+    const p = this._payload;
+    if (!p?.error) return "";
+    const tpl = p.error_code && this.t["err_" + p.error_code];
+    return tpl ? fmt(tpl, p.error_params) : p.error;
   }
 
   _nodeName(node) {
@@ -332,6 +472,88 @@ class ThreadMapView extends HTMLElement {
     let text = t[node.role] || node.role;
     if (node.is_border_router) text += " · " + t.border_router;
     return text;
+  }
+
+  _renderTabs() {
+    const t = this.t;
+    this.shadowRoot.querySelector(".tabs").innerHTML = TABS.map(
+      (tab) => `<button role="tab" data-tab="${tab}" aria-selected="${tab === this._tab}" class="${tab === this._tab ? "active" : ""}">${esc(t["tab_" + tab])}</button>`
+    ).join("");
+  }
+
+  _renderList() {
+    const t = this.t;
+    const list = this.shadowRoot.querySelector(".list");
+    const input = list.querySelector("input");
+    input.placeholder = t.search;
+    const box = list.querySelector(".rows");
+    const topo = this._payload?.topology;
+    if (!topo) {
+      box.innerHTML = `<div class="empty">${esc(this._error || this._errorText() || t.loading)}</div>`;
+      return;
+    }
+    // End devices by their kind ("schlafendes Endgerät"), which already says it is an end device
+    const roleText = (n) => (n.role === "child" && n.child_type && t[n.child_type]) || this._roleText(n);
+    const type = (n) => [n.vendor, n.model].filter(Boolean).join(" ");
+    const cols = [
+      ["name", t.col_name, (n) => this._nodeName(n)],
+      ["mac", t.col_mac, (n) => n.ext_address || ""],
+      ["type", t.col_type, type],
+      ["area", t.col_area, (n) => n.area || ""],
+      ["protocol", t.col_protocol, (n) => protocols(n).join(", ")],
+      ["role", t.col_role, roleText],
+    ];
+    const needle = this._filter.trim().toLowerCase();
+    const rows = topo.nodes.filter(
+      (n) => !needle || cols.some(([, , get]) => get(n).toLowerCase().includes(needle)) || (n.rloc16 || "").includes(needle)
+    );
+    const { key, dir } = this._sort;
+    const get = cols.find(([k]) => k === key)?.[2] || cols[0][2];
+    const locale = this._hass?.locale?.language;
+    rows.sort((a, b) => {
+      // Roles in mesh order (leader, router, end device), otherwise alphabetical; empty cells last
+      let c = key === "role" ? (ROLE_ORDER[a.role] ?? 9) - (ROLE_ORDER[b.role] ?? 9) : 0;
+      if (!c) {
+        const x = get(a), y = get(b);
+        c = !x !== !y ? (x ? -1 : 1) * dir : x.localeCompare(y, locale, { numeric: true });
+      }
+      return c * dir || this._nodeName(a).localeCompare(this._nodeName(b), locale);
+    });
+    if (!rows.length) {
+      box.innerHTML = `<div class="empty">${esc(t.no_devices)}</div>`;
+      return;
+    }
+    const head = cols
+      .map(([k, label]) => `<th data-key="${k}" aria-sort="${k === key ? (dir > 0 ? "ascending" : "descending") : "none"}">${esc(label)}<span class="dir">${k === key ? (dir > 0 ? "▲" : "▼") : ""}</span></th>`)
+      .join("");
+    const body = rows
+      .map((n) => {
+        const state = n.status === "missing" || n.status === "unreachable" ? `<span class="state">${esc(t[n.status])}</span>` : "";
+        return `<tr data-node="${esc(n.id)}" class="${esc(n.status || "")}">
+          <td>${esc(this._nodeName(n))}${state}</td>
+          <td>${n.ext_address ? `<code>${esc(n.ext_address)}</code>` : "–"}</td>
+          <td>${esc(type(n) || "–")}</td>
+          <td>${esc(n.area || "–")}</td>
+          <td>${esc(protocols(n).join(", ") || "–")}</td>
+          <td>${esc(roleText(n))}</td></tr>`;
+      })
+      .join("");
+    box.innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+  }
+
+  _renderAbout() {
+    const t = this.t;
+    const rows = [
+      [t.version, esc(TM_VERSION)],
+      [t.developer, DEVELOPER.name ? esc(DEVELOPER.name) : null],
+      [t.email, `<a href="mailto:${esc(DEVELOPER.email)}">${esc(DEVELOPER.email)}</a>`],
+      [t.web, `<a href="${esc(DEVELOPER.web)}" target="_blank" rel="noopener">${esc(DEVELOPER.web.replace(/^https?:\/\//, ""))}</a>`],
+      [t.license, "MIT"],
+      [t.libraries, esc(t.libraries_none)],
+      [t.sources, esc(t.sources_text)],
+    ].filter(([, v]) => v);
+    this.shadowRoot.querySelector(".about").innerHTML = `<h2>Thread Map</h2><p>${esc(t.about_text)}</p>
+      <table>${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join("")}</table>`;
   }
 
   _renderToolbar() {
@@ -360,11 +582,12 @@ class ThreadMapView extends HTMLElement {
     }
     if (this._payload && !this._payload.last_update_success) {
       // Show the reason itself, a tooltip alone is invisible on touch screens
-      const reason = this._payload.error ? `: ${this._payload.error}` : "";
+      const text = this._errorText();
+      const reason = text ? `: ${text}` : "";
       parts.push(`<span class="warn error" title="${esc(this._payload.error || "")}">⚠ ${esc(t.failed + reason)}</span>`);
     }
     parts.push(`<span class="spacer"></span>`);
-    if (topo) parts.push(`<button data-action="reset" title="${esc(t.hint_drag)}">${esc(t.reset)}</button>`);
+    if (topo && this._tab === "map") parts.push(`<button data-action="reset" title="${esc(t.hint_drag)}">${esc(t.reset)}</button>`);
     if (this._hass?.user?.is_admin) {
       parts.push(`<button data-action="refresh" ${this._busy ? "disabled" : ""}>${this._busy ? "…" : esc(t.refresh)}</button>`);
     }

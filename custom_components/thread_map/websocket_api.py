@@ -10,6 +10,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
 from .const import DOMAIN
+from .otbr_client import OtbrError
 
 
 def _coordinator(hass: HomeAssistant, entry_id: str | None):
@@ -21,10 +22,15 @@ def _coordinator(hass: HomeAssistant, entry_id: str | None):
 
 
 def _payload(coordinator) -> dict[str, Any]:
+    err = coordinator.last_exception
+    cause = err if isinstance(err, OtbrError) else getattr(err, "__cause__", None)
+    known = isinstance(cause, OtbrError)
     return {
         "topology": coordinator.data,
         "last_update_success": coordinator.last_update_success,
-        "error": str(coordinator.last_exception) if coordinator.last_exception else None,
+        "error": str(err) if err else None,
+        "error_code": cause.code if known else None,
+        "error_params": cause.params if known else None,
         "update_interval": coordinator.update_interval.total_seconds() if coordinator.update_interval else None,
     }
 

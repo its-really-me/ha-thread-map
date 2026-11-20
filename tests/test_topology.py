@@ -109,7 +109,8 @@ def test_anonymous_child_gets_name_from_matter_by_rloc():
     snap["routers"]["0x8400"]["childTable"] = [{"childId": 1, "timeout": 240, "linkQuality": 2, "mode": {"rxOnWhenIdle": False}}]
     matter = {
         "nodes": [{"id": "n5", "kind": "matter", "network_type": "thread", "node_id": 5, "rloc16": 0x8401,
-                   "ext_address": "AABBCCDDEEFF0011", "ha_device_id": "dev1", "ha_name": "Fensterkontakt"}],
+                   "ext_address": "AABBCCDDEEFF0011", "ha_device_id": "dev1", "ha_name": "Fensterkontakt",
+                   "ha_area": "Büro"}],
         "connections": [],
     }
     topo = topology.build_topology(snap, {}, matter, {})
@@ -117,6 +118,7 @@ def test_anonymous_child_gets_name_from_matter_by_rloc():
     child = nodes["aabbccddeeff0011"]
     assert child["role"] == "child" and child["child_type"] == "sed"
     assert child["name"] == "Fensterkontakt" and child["matter"]["ha_device_id"] == "dev1"
+    assert child["area"] == "Büro"
     l = link_between(topo, NANO, "aabbccddeeff0011")
     assert l["kind"] == "child"
     side = l["fwd"] if l["source"] == "aabbccddeeff0011" else l["rev"]

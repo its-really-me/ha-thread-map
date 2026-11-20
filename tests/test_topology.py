@@ -179,6 +179,34 @@ def test_homekit_name_survives_rejoin():
     assert LAMP not in by_id(topo2)
 
 
+def test_merge_live_node_replaces_stale_api_node():
+    # /api/node as ot-br-posix served it: snapshot from the agent's start, never refreshed
+    stale = {"extAddress": OTBR, "state": "disabled", "rloc16": "0x0000", "networkName": "", "rlocAddress": "::",
+             "routerCount": 0, "extPanId": "1111111111111111",
+             "leaderData": {"partitionId": 65556, "leaderRouterId": 0}}
+    # GET /node from the same agent, live (camelCase, as ot-br-posix sent it in Nov 2026)
+    legacy = {"baId": "0a1b2c3d", "baState": "", "state": "router", "routerCount": 5,
+              "rlocAddress": "fd11:2222:3333:4444:0:ff:fe00:f800", "extAddress": OTBR, "networkName": "Testnetz",
+              "rloc16": "0xf800", "routerId": 62,
+              "leaderData": {"partitionId": 1, "weighting": 65, "dataVersion": 100, "stableDataVersion": 164,
+                             "leaderRouterId": 33},
+              "extPanId": "1111111111111111"}
+    node = topology.merge_live_node(stale, legacy)
+    assert node["state"] == "router" and node["rloc16"] == "0xf800" and node["networkName"] == "Testnetz"
+    assert node["leaderData"]["leaderRouterId"] == 33 and node["routerCount"] == 5 and node["routerId"] == 62
+    assert node["rlocAddress"].endswith("fe00:f800")
+    # older agents: PascalCase, role and RLOC16 as numbers
+    old = topology.merge_live_node(stale, {"State": 3, "Rloc16": 0xF800, "NumOfRouter": 3,
+                                           "LeaderData": {"PartitionId": 1, "LeaderRouterId": 33}})
+    assert old["state"] == "router" and old["rloc16"] == "0xf800" and old["routerCount"] == 3
+    assert old["leaderData"] == {"partitionId": 1, "leaderRouterId": 33}
+    # older agents send the role as a number
+    assert topology.merge_live_node(stale, {"State": 4})["state"] == "leader"
+    # unusable legacy answers leave /api/node as it is
+    assert topology.merge_live_node(stale, None) == stale
+    assert topology.merge_live_node(stale, {"State": ""})["state"] == "disabled"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

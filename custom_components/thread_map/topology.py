@@ -32,6 +32,41 @@ def norm_ext(value: Any) -> str | None:
     return None
 
 
+# Device roles as numbers (otDeviceRole), as some ot-br-posix versions send them
+_ROLES = {0: "disabled", 1: "detached", 2: "child", 3: "router", 4: "leader"}
+
+
+def _camel(data: dict[str, Any]) -> dict[str, Any]:
+    """Older agents name the /node fields in PascalCase ("Rloc16"), newer ones in camelCase ("rloc16")."""
+    return {(k[:1].lower() + k[1:]) if isinstance(k, str) else k: v for k, v in data.items()}
+
+
+def merge_live_node(api_node: dict[str, Any], legacy: Any) -> dict[str, Any]:
+    """Overlay the live values of the legacy GET /node answer on the /api/node attributes."""
+    if not isinstance(legacy, dict):
+        return api_node
+    live = _camel(legacy)
+    node = dict(api_node)
+    state = live.get("state")
+    if isinstance(state, int):
+        state = _ROLES.get(state)
+    if isinstance(state, str) and state:
+        node["state"] = state.lower()
+    if (rloc := norm_rloc(live.get("rloc16"))) is not None:
+        node["rloc16"] = rloc
+    for key in ("extAddress", "networkName", "rlocAddress", "extPanId"):
+        if isinstance(live.get(key), str) and live[key]:
+            node[key] = live[key]
+    count = live.get("routerCount", live.get("numOfRouter"))
+    if isinstance(count, int):
+        node["routerCount"] = count
+    if isinstance(live.get("routerId"), int):
+        node["routerId"] = live["routerId"]
+    if isinstance(live.get("leaderData"), dict):
+        node["leaderData"] = _camel(live["leaderData"])
+    return node
+
+
 def norm_rloc(value: Any) -> str | None:
     """Normalize an RLOC16 to "0x" + 4 lowercase hex chars."""
     if value is None:

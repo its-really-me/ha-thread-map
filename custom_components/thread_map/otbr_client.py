@@ -10,6 +10,8 @@ from typing import Any
 
 import aiohttp
 
+from .topology import merge_live_node
+
 _LOGGER = logging.getLogger(__name__)
 
 JSONAPI = "application/vnd.api+json"
@@ -26,8 +28,10 @@ class OtbrRestClient:
         self._session = session
         self._url = url.rstrip("/")
 
-    async def _request(self, method: str, path: str, body: dict | None = None, timeout: float = 10) -> Any:
-        headers = {"Accept": JSONAPI}
+    async def _request(
+        self, method: str, path: str, body: dict | None = None, timeout: float = 10, accept: str = JSONAPI
+    ) -> Any:
+        headers = {"Accept": accept}
         data = None
         if body is not None:
             headers["Content-Type"] = JSONAPI
@@ -49,12 +53,23 @@ class OtbrRestClient:
             raise OtbrError(f"{method} {path}: {err!r}") from err
 
     async def get_node(self) -> dict[str, Any]:
-        """Return the border router's own node info (rloc16, extAddress, networkName, leaderData, ...)."""
+        """Return the border router's own node info (rloc16, extAddress, networkName, leaderData, ...).
+
+        /api/node can be a snapshot from otbr-agent's start that is never refreshed (seen with
+        ot-br-posix in Nov 2026: "state": "disabled", "rloc16": "0x0000" while the agent was a router
+        for days). The legacy /node endpoint is read live, so its values take precedence.
+        """
         resp = await self._request("GET", "/api/node")
         try:
-            return resp["data"]["attributes"]
+            node = resp["data"]["attributes"]
         except (KeyError, TypeError) as err:
             raise OtbrError("/api/node: unexpected answer (REST API too old?)") from err
+        try:
+            legacy = await self._request("GET", "/node", accept="application/json")
+        except OtbrError as err:
+            _LOGGER.debug("Legacy /node not available, using /api/node only: %s", err)
+            return node
+        return merge_live_node(node, legacy)
 
     async def diagnose(self, destination: str, types: list[str], timeout: int = 8) -> dict[str, Any] | None:
         """Run a network diagnostic query against one node (RLOC16 like "0x8400" or extended address).

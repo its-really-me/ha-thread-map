@@ -1,7 +1,7 @@
 // Thread Map – panel (sidebar) and dashboard card for the thread_map integration.
 // No external libraries: small force layout in SVG, data via websocket "thread_map/subscribe".
 
-const TM_VERSION = "0.1.4";
+const TM_VERSION = "0.1.6";
 const POS_KEY = "thread-map-positions";
 
 const I18N = {
@@ -52,6 +52,17 @@ const Q_UNKNOWN = "#9e9e9e";
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+// "vor 9 Tagen" instead of "vor 12.635 Minuten": pick the largest fitting unit.
+function relTime(hass, epochSeconds) {
+  const rtf = new Intl.RelativeTimeFormat(lang(hass), { numeric: "auto" });
+  const secs = Math.round(epochSeconds - Date.now() / 1000);
+  const abs = Math.abs(secs);
+  if (abs < 60) return rtf.format(0, "minute");
+  if (abs < 3600) return rtf.format(Math.round(secs / 60), "minute");
+  if (abs < 86400) return rtf.format(Math.round(secs / 3600), "hour");
+  return rtf.format(Math.round(secs / 86400), "day");
 }
 
 function lang(hass) {
@@ -175,6 +186,7 @@ class ThreadMapView extends HTMLElement {
         .toolbar .title { font-weight: 500; }
         .toolbar .muted { color: var(--secondary-text-color); }
         .toolbar .warn { color: var(--warning-color, #fb8c00); cursor: help; }
+        .toolbar .warn.error { flex-basis: 100%; order: 1; overflow-wrap: anywhere; cursor: text; user-select: text; }
         .toolbar .spacer { flex: 1; }
         button { font: inherit; color: var(--primary-color); background: none; border: 1px solid var(--divider-color); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
         button:disabled { opacity: .5; cursor: default; }
@@ -335,9 +347,8 @@ class ThreadMapView extends HTMLElement {
       parts.push(`<span class="title">${esc(topo.network?.name || "Thread")}</span>`);
       parts.push(`<span class="muted">${routers} ${esc(t.routers)} · ${children} ${esc(t.children)}</span>`);
       if (topo.collected_at) {
-        const rtf = new Intl.RelativeTimeFormat(lang(this._hass), { numeric: "auto" });
-        const mins = Math.round((topo.collected_at * 1000 - Date.now()) / 60000);
-        parts.push(`<span class="muted">${esc(t.updated)} ${esc(rtf.format(mins, "minute"))}</span>`);
+        const when = new Date(topo.collected_at * 1000).toLocaleString(this._hass?.locale?.language);
+        parts.push(`<span class="muted" title="${esc(when)}">${esc(t.updated)} ${esc(relTime(this._hass, topo.collected_at))}</span>`);
       }
       const errs = (topo.errors || []).map((e) => {
         const node = topo.nodes.find((n) => n.id === e.node);
@@ -348,7 +359,9 @@ class ThreadMapView extends HTMLElement {
       if (errs.length) parts.push(`<span class="warn" title="${esc(errs.join("\n"))}">⚠ ${errs.length}</span>`);
     }
     if (this._payload && !this._payload.last_update_success) {
-      parts.push(`<span class="warn" title="${esc(this._payload.error || "")}">⚠ ${esc(t.failed)}</span>`);
+      // Show the reason itself, a tooltip alone is invisible on touch screens
+      const reason = this._payload.error ? `: ${this._payload.error}` : "";
+      parts.push(`<span class="warn error" title="${esc(this._payload.error || "")}">⚠ ${esc(t.failed + reason)}</span>`);
     }
     parts.push(`<span class="spacer"></span>`);
     if (topo) parts.push(`<button data-action="reset" title="${esc(t.hint_drag)}">${esc(t.reset)}</button>`);

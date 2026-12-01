@@ -29,13 +29,22 @@ from .const import (
     DIAG_TIMEOUT,
     DIAG_VERSION_TYPES,
     DOMAIN,
+    MATTER_NEIGHBOR_TABLE,
     MATTER_TOPOLOGY_SCHEMA,
     MISSING_KEEP_SECONDS,
     THREAD_VERSION_1_4,
 )
 from .otbr_client import OtbrError, OtbrRestClient
 from .services import ServiceNames
-from .topology import apply_missing, build_topology, norm_ext, norm_rloc, router_rlocs_in, service_base_name
+from .topology import (
+    apply_missing,
+    build_topology,
+    matter_neighbor_rlocs,
+    norm_ext,
+    norm_rloc,
+    router_rlocs_in,
+    service_base_name,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -215,6 +224,16 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("Matter topology not available: %r", err)
             return None, f"matter_error: {err!r}"
 
+        # RLOC16 of end devices from the routers' Matter neighbor tables (server cache, no radio traffic).
+        # The Matter topology only carries the extended address of sleepy devices.
+        try:
+            rloc_by_ext = matter_neighbor_rlocs(
+                [n.node_data.attributes.get(MATTER_NEIGHBOR_TABLE) for n in client.get_nodes()]
+            )
+        except Exception as err:  # noqa: BLE001 - optional enrichment, must never break the map
+            _LOGGER.debug("Matter neighbor tables not available: %r", err)
+            rloc_by_ext = {}
+
         dev_reg = dr.async_get(self.hass)
         area_reg = ar.async_get(self.hass)
         matter_entry_id = matter.config_entry.entry_id
@@ -223,6 +242,8 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         nodes = []
         for node in topology.nodes:
             data = dataclasses.asdict(node)
+            if not data.get("rloc16") and (ext := norm_ext(data.get("ext_address"))) in rloc_by_ext:
+                data["rloc16"] = rloc_by_ext[ext]
             if node.node_id is not None:
                 identifier = get_node_device_identifier(info, node.node_id)
                 if by_identifier is not None:

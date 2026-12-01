@@ -125,6 +125,69 @@ def test_anonymous_child_gets_name_from_matter_by_rloc():
     assert side["quality"] == 2
 
 
+BUTTON, SENSOR = "1112131415161718", "2122232425262728"
+
+
+def matter_children_snapshot(n_children):
+    """Nano (0x8400, Thread 1.3) has sleepy children; Matter knows them only by extended address."""
+    snap = otbr_snapshot()
+    snap["routers"]["0x8400"]["childTable"] = [
+        {"childId": i + 1, "timeout": 12, "linkQuality": 3, "mode": {"rxOnWhenIdle": False}} for i in range(n_children)
+    ]
+    devices = [(BUTTON, "Taster"), (SENSOR, "Bewegungsmelder")][:n_children]
+    matter = {
+        "nodes": [{"id": "1", "kind": "matter", "node_id": 1, "role": "router", "ext_address": NANO.upper(),
+                   "ha_name": "Shapes"}]
+        + [{"id": str(i + 2), "kind": "matter", "node_id": i + 2, "role": "sleepy_end_device",
+            "ext_address": ext.upper(), "ha_name": name} for i, (ext, name) in enumerate(devices)],
+        "connections": [{"source": "1", "target": str(i + 2), "network": "thread", "strength": "strong",
+                         "target_to_source": {"strength": "strong", "lqi": 3, "rssi": -9}, "path_cost": 0}
+                        for i in range(n_children)],
+    }
+    return snap, matter
+
+
+def test_matter_neighbor_table_gives_rloc_of_sleepy_child():
+    # raw attribute 0/53/7 as the Matter server stores it: "0" = ExtAddress (int), "2" = Rloc16, "13" = IsChild
+    table = [{"0": int(BUTTON, 16), "1": 6, "2": 0x8401, "5": 3, "6": -55, "13": True},
+             {"0": int(OTBR, 16), "2": 0xF800, "13": False}]
+    rlocs = topology.matter_neighbor_rlocs([table, None, "kaputt"])
+    assert rlocs == {BUTTON: "0x8401", OTBR: "0xf800"}
+    snap, matter = matter_children_snapshot(1)
+    matter["nodes"][1]["rloc16"] = rlocs[BUTTON]
+    nodes = by_id(topology.build_topology(snap, {}, matter, {}))
+    assert "rloc-0x8401" not in nodes
+    assert nodes[BUTTON]["rloc16"] == "0x8401" and nodes[BUTTON]["name"] == "Taster"
+
+
+def test_single_anonymous_child_merged_with_matter_device_of_same_parent():
+    snap, matter = matter_children_snapshot(1)
+    topo = topology.build_topology(snap, {}, matter, {})
+    nodes = by_id(topo)
+    assert "rloc-0x8401" not in nodes  # no duplicate
+    button = nodes[BUTTON]
+    assert button["rloc16"] == "0x8401" and button["parent"] == "0x8400" and button["child_type"] == "sed"
+    l = link_between(topo, NANO, BUTTON)
+    side = l["fwd"] if l["source"] == BUTTON else l["rev"]
+    assert l["kind"] == "child" and side["quality"] == 3 and side["measured"]
+
+
+def test_several_anonymous_children_dropped_when_matter_devices_cover_them():
+    snap, matter = matter_children_snapshot(2)
+    topo = topology.build_topology(snap, {}, matter, {})
+    nodes = by_id(topo)
+    assert not [n for n in nodes if n.startswith("rloc-")]  # which RLOC16 is which is unknown: no guessing
+    for ext in (BUTTON, SENSOR):
+        assert nodes[ext]["parent"] == "0x8400" and not nodes[ext].get("rloc16")
+        assert link_between(topo, NANO, ext)["kind"] == "child"
+    # more anonymous children than Matter devices: keep everything as it is
+    snap, matter = matter_children_snapshot(2)
+    matter["nodes"].pop()
+    matter["connections"].pop()
+    nodes = by_id(topology.build_topology(snap, {}, matter, {}))
+    assert "rloc-0x8401" in nodes and "rloc-0x8402" in nodes and BUTTON in nodes
+
+
 def test_missing_node_stays_visible():
     seen = {}
     topo1 = topology.build_topology(otbr_snapshot(), {}, None, {})

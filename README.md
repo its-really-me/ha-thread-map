@@ -3,7 +3,7 @@
 A map of your Thread mesh: routers, border routers, end devices and the link quality between them.
 It is similar to [Zigbee Map](https://codeberg.org/dan-danache/ha-zigbee-map), but for Thread.
 
-Status: **early test version (0.1.8)**.
+Status: **early test version (0.1.9)**.
 
 ## What it shows
 
@@ -69,6 +69,12 @@ End devices are only asked for their address if their parent is not a Thread 1.4
 end devices that are always listening; sleepy devices are never woken up.
 
 The Matter topology is read from the Matter Server's cache and causes no extra radio traffic.
+
+Sleepy Matter devices below a parent older than Thread 1.4: the border router only learns their short address
+(RLOC16), the Matter Server only their extended address. Thread Map joins the two through the routers' Matter
+neighbour tables (also from the cache). If those are not up to date yet and a parent has as many anonymous
+children as Matter end devices, a single pair is merged; with several, the anonymous entries are hidden and the
+Matter devices are shown at their parent without short address, rather than guessing which is which.
 
 ## Installation
 

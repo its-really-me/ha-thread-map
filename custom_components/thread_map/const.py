@@ -36,6 +36,8 @@ MISSING_KEEP_SECONDS = 24 * 3600
 
 # Matter server schema that provides the network topology (OHF Matter Server).
 MATTER_TOPOLOGY_SCHEMA = 13
+# ThreadNetworkDiagnostics NeighborTable on endpoint 0: routers list their children with ext address + RLOC16
+MATTER_NEIGHBOR_TABLE = "0/53/7"
 
 # mDNS services that Thread devices register via SRP and the border routers advertise on the LAN.
 # Matched to nodes by IPv6 address; gives names that survive a re-join with new Thread addresses.

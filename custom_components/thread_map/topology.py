@@ -83,6 +83,30 @@ def norm_rloc(value: Any) -> str | None:
     return f"0x{number:04x}"
 
 
+def matter_neighbor_rlocs(tables: list[Any]) -> dict[str, str]:
+    """Extended address -> RLOC16 from Matter neighbor tables (ThreadNetworkDiagnostics, attribute 0/53/7).
+
+    Routers list their children there with both addresses. Thread 1.3 routers do not hand out the
+    extended address of their sleepy children via network diagnostics, so this is often the only
+    way to put a Matter device and its RLOC16 together. Entries come as raw dicts keyed by field id
+    ("0" = ExtAddress, "2" = Rloc16) or with field names, depending on the client version.
+    """
+    result: dict[str, str] = {}
+    for table in tables:
+        if not isinstance(table, list):
+            continue
+        for entry in table:
+            if not isinstance(entry, dict):
+                continue
+            ext_raw = next((entry[k] for k in ("0", 0, "extAddress", "ext_address") if k in entry), None)
+            rloc_raw = next((entry[k] for k in ("2", 2, "rloc16") if k in entry), None)
+            ext = norm_ext(ext_raw)
+            rloc = norm_rloc(rloc_raw) if isinstance(rloc_raw, int) else None
+            if ext and rloc and rloc != "0xfffe":
+                result[ext] = rloc
+    return result
+
+
 def router_rloc(router_id: int) -> str:
     """RLOC16 of a router from its router id."""
     return f"0x{router_id << 10:04x}"
@@ -166,6 +190,65 @@ class _Graph:
             side[key] = value
         if measured and values.get("quality") is not None:
             side["measured"] = True
+
+
+def _merge_anonymous_children(
+    graph: _Graph,
+    matter: dict[str, Any],
+    matter_ids: dict[str, str],
+    child_links: list[tuple[str, str, dict[str, Any], dict[str, Any]]],
+) -> None:
+    """Join Matter end devices that have no RLOC16 with the anonymous child entries of their parent.
+
+    Matter knows the parent of an end device (its connection to a router), otbr knows the parent's
+    child table (RLOC16 only, if the parent is older than Thread 1.4). If a parent has exactly as many
+    anonymous children as Matter end devices without RLOC16: one each -> merge (the device gets the
+    RLOC16 and the measured link); several -> which is which is unknown, so the anonymous entries are
+    dropped and the Matter devices stay attached to the parent via their Matter connection.
+    """
+    roles = {str(m.get("id")): (m.get("role") or "").lower() for m in matter.get("nodes") or []}
+    orphans: dict[str, list[str]] = {}
+    for conn in matter.get("connections") or []:
+        if conn.get("network") not in (None, "thread"):
+            continue
+        source, target = str(conn.get("source")), str(conn.get("target"))
+        for child, parent in ((source, target), (target, source)):
+            if "end_device" not in roles.get(child, "") or "end_device" in roles.get(parent, ""):
+                continue
+            child_id, parent_id = matter_ids.get(child), matter_ids.get(parent)
+            if not child_id or not parent_id or graph.nodes[child_id].get("rloc16"):
+                continue
+            parent_rloc = graph.nodes[parent_id].get("rloc16")
+            if parent_rloc and child_id not in orphans.setdefault(parent_rloc, []):
+                orphans[parent_rloc].append(child_id)
+
+    for parent_rloc, devices in orphans.items():
+        anonymous = [
+            item
+            for item in child_links
+            if item[0] == parent_rloc
+            and (anon := graph.nodes.get(graph.by_rloc.get(item[1], ""))) is not None
+            and not anon.get("ext_address")
+            and "matter" not in anon
+        ]
+        if len(anonymous) != len(devices):
+            continue
+        for item in anonymous:
+            anon = graph.nodes.pop(graph.by_rloc[item[1]])
+            if len(devices) == 1:
+                device = graph.nodes[devices[0]]
+                for key, value in anon.items():
+                    if key not in ("id", "ext_address", "sources") and value is not None:
+                        device.setdefault(key, value)
+                device.update(role="child", parent=parent_rloc, rloc16=item[1])
+                _add_source(device, "otbr")
+                graph.by_rloc[item[1]] = device["id"]
+            else:
+                del graph.by_rloc[item[1]]
+                child_links.remove(item)
+        if len(devices) > 1:
+            for device_id in devices:
+                graph.nodes[device_id].update(role="child", parent=parent_rloc)
 
 
 def _add_source(item: dict[str, Any], source: str) -> None:
@@ -305,6 +388,9 @@ def build_topology(
             _add_source(node, "matter")
             if mnode.get("id") is not None:
                 matter_ids[str(mnode["id"])] = node["id"]
+        # 4b. Sleepy Matter devices without RLOC16 and anonymous children of the same parent are the same
+        # devices: merge them, otherwise each would show up twice
+        _merge_anonymous_children(graph, matter, matter_ids, child_links)
 
     # 5. Router links from the route TLVs (+ RSSI from Thread 1.4 neighbor tables)
     for a_rloc, diag in routers.items():

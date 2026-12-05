@@ -1,7 +1,7 @@
 // Thread Map – panel (sidebar) and dashboard card for the thread_map integration.
 // No external libraries: small force layout in SVG, data via websocket "thread_map/subscribe".
 
-const TM_VERSION = "0.1.9";
+const TM_VERSION = "0.1.10";
 const POS_KEY = "thread-map-positions";
 const TAB_KEY = "thread-map-tab";
 const TABS = ["map", "devices", "about"];
@@ -284,7 +284,8 @@ class ThreadMapView extends HTMLElement {
         .list { flex: 1; min-height: 0; display: flex; flex-direction: column; font-size: 14px; }
         .list .filter { padding: 8px 12px; }
         .list input { font: inherit; width: 100%; max-width: 320px; box-sizing: border-box; padding: 6px 10px; border: 1px solid var(--divider-color); border-radius: 6px; background: transparent; color: inherit; }
-        .list .rows { flex: 1; min-height: 0; overflow: auto; }
+        /* contain: the wide nowrap table must not widen the panel (button pushed off-screen); it scrolls instead */
+        .list .rows { flex: 1; min-height: 0; overflow: auto; contain: inline-size; }
         .list table { border-collapse: collapse; width: 100%; }
         .list th, .list td { text-align: left; padding: 6px 12px; border-bottom: 1px solid var(--divider-color); white-space: nowrap; }
         .list th { position: sticky; top: 0; z-index: 1; background: var(--ha-card-background, var(--card-background-color, var(--primary-background-color))); color: var(--secondary-text-color); font-weight: 500; cursor: pointer; user-select: none; }

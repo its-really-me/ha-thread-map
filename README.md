@@ -3,7 +3,7 @@
 A map of your Thread mesh: routers, border routers, end devices and the link quality between them.
 It is similar to [Zigbee Map](https://codeberg.org/dan-danache/ha-zigbee-map), but for Thread.
 
-Status: **early test version (0.1.9)**.
+Status: **early test version (0.1.10)**.
 
 ## What it shows
 

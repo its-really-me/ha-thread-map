@@ -88,12 +88,20 @@ Matter device that the border router does not see either is shown as unreachable
 
 ## Installation
 
-HACS (custom repository): add this repository as type *Integration*, install "Thread Map" and restart Home
-Assistant. Then go to *Settings → Devices & services → Add integration → Thread Map*.
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=its-really-me&repository=ha-thread-map&category=integration)
 
+Home Assistant 2026.11 or newer: open the link above, or go to *Settings → Marketplace*, add
+`https://github.com/its-really-me/ha-thread-map` as a custom repository of type *Integration* and install
+"Thread Map". Then add it under *Settings → Devices & services → Add integration → Thread Map*.
+
+Home Assistant 2026.9 and 2026.10 with HACS: add the same URL in HACS as a custom repository of type
+*Integration*, install "Thread Map" and restart Home Assistant.
+
+<!-- ha-marketplace:exclude-start -->
 Manual: copy `custom_components/thread_map` to `/config/custom_components/` and restart.
 For Home Assistant on Kubernetes, `scripts/deploy-k8s.sh <ssh-host> [namespace] [deployment] [container]` copies it
 into the pod; restart Home Assistant afterwards (`kubectl rollout restart`).
+<!-- ha-marketplace:exclude-end -->
 
 ## Options
 

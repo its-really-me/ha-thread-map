@@ -4,7 +4,7 @@
   "after_dependencies": ["matter", "otbr"],
   "codeowners": ["@its-really-me"],
   "config_flow": true,
-  "dependencies": ["frontend", "http", "panel_custom", "thread", "websocket_api"],
+  "dependencies": ["frontend", "http", "panel_custom", "thread", "websocket_api", "zeroconf"],
   "documentation": "https://github.com/its-really-me/ha-thread-map",
   "integration_type": "service",
   "iot_class": "local_polling",

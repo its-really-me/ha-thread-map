@@ -195,6 +195,7 @@ class _Graph:
 def _merge_anonymous_children(
     graph: _Graph,
     matter: dict[str, Any],
+    connections: list[dict[str, Any]],
     matter_ids: dict[str, str],
     child_links: list[tuple[str, str, dict[str, Any], dict[str, Any]]],
 ) -> None:
@@ -208,9 +209,7 @@ def _merge_anonymous_children(
     """
     roles = {str(m.get("id")): (m.get("role") or "").lower() for m in matter.get("nodes") or []}
     orphans: dict[str, list[str]] = {}
-    for conn in matter.get("connections") or []:
-        if conn.get("network") not in (None, "thread"):
-            continue
+    for conn in connections:
         source, target = str(conn.get("source")), str(conn.get("target"))
         for child, parent in ((source, target), (target, source)):
             if "end_device" not in roles.get(child, "") or "end_device" in roles.get(parent, ""):
@@ -249,6 +248,45 @@ def _merge_anonymous_children(
         if len(devices) > 1:
             for device_id in devices:
                 graph.nodes[device_id].update(role="child", parent=parent_rloc)
+
+
+def _current_connections(
+    matter: dict[str, Any],
+    graph: _Graph,
+    matter_ids: dict[str, str],
+    routers: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Thread connections from the Matter topology without stale ones.
+
+    The Matter server keeps the last neighbor table of a device that went offline (e.g. a lamp
+    switched off at the wall) and keeps reporting its connections. Those are dropped, and so are
+    connections of an end device to a Thread 1.4 parent whose complete child list (children TLV)
+    does not contain that device any more: otbr's answer is live, the Matter cache is not.
+    """
+    offline = {
+        str(m.get("id")) for m in matter.get("nodes") or [] if m.get("node_id") is not None and m.get("available") is False
+    }
+    roles = {str(m.get("id")): (m.get("role") or "").lower() for m in matter.get("nodes") or []}
+    children_of: dict[str, set[str]] = {}
+    for rloc, diag in routers.items():
+        listed = {norm_ext(c.get("extAddress")) for c in diag.get("children") or []} - {None}
+        if "children" in diag and len(listed) == len(diag.get("childTable") or []) and rloc in graph.by_rloc:
+            children_of[graph.by_rloc[rloc]] = listed
+    result = []
+    for conn in matter.get("connections") or []:
+        if conn.get("network") not in (None, "thread"):
+            continue
+        source, target = str(conn.get("source")), str(conn.get("target"))
+        if source in offline or target in offline:
+            continue
+        stale = False
+        for child, parent in ((source, target), (target, source)):
+            parent_id, child_id = matter_ids.get(parent), matter_ids.get(child)
+            if "end_device" in roles.get(child, "") and parent_id in children_of and child_id:
+                stale = stale or graph.nodes[child_id].get("ext_address") not in children_of[parent_id]
+        if not stale:
+            result.append(conn)
+    return result
 
 
 def _add_source(item: dict[str, Any], source: str) -> None:
@@ -350,12 +388,26 @@ def build_topology(
 
     # 4. Matter: names and devices, also nodes otbr does not see
     matter_ids: dict[str, str] = {}
+    otbr_children = {rloc for _, rloc, _, _ in child_links}
+
+    def plausible(rloc: str | None) -> str | None:
+        """A Matter RLOC16 (often from a cached neighbor table) only if otbr's live view allows it."""
+        if rloc is None or rloc in known or rloc in otbr_children:
+            return rloc
+        number = int(rloc, 16)
+        parent = f"0x{number & 0xFC00:04x}"
+        if not number & 0x3FF or parent in routers:
+            return None  # unknown router, or a child the (answering) parent does not have
+        return rloc if parent in known else None
+
     if matter:
         for mnode in matter.get("nodes") or []:
             ext = norm_ext(mnode.get("ext_address"))
-            rloc = norm_rloc(mnode.get("rloc16"))
+            rloc = plausible(norm_rloc(mnode.get("rloc16")))
+            if ext and ext in graph.nodes and graph.nodes[ext].get("rloc16"):
+                rloc = None  # otbr already placed this device, its RLOC16 is current
             if not ext and not rloc:
-                continue  # Wi-Fi / Ethernet node, not part of the Thread map
+                continue  # Wi-Fi / Ethernet node, or nothing usable
             existed = (ext and ext in graph.nodes) or (rloc and rloc in graph.by_rloc)
             node = graph.node(ext, rloc)
             if not existed:
@@ -385,12 +437,15 @@ def build_topology(
                 node["vendor"] = mnode["vendor_name"]
             if mnode.get("model_name") and not node.get("model"):
                 node["model"] = mnode["model_name"]
+            if mnode.get("available") is False and "otbr" not in node["sources"]:
+                node["reachable"] = False  # Matter knows it, but it is offline and otbr does not see it
             _add_source(node, "matter")
             if mnode.get("id") is not None:
                 matter_ids[str(mnode["id"])] = node["id"]
         # 4b. Sleepy Matter devices without RLOC16 and anonymous children of the same parent are the same
         # devices: merge them, otherwise each would show up twice
-        _merge_anonymous_children(graph, matter, matter_ids, child_links)
+        connections = _current_connections(matter, graph, matter_ids, routers)
+        _merge_anonymous_children(graph, matter, connections, matter_ids, child_links)
 
     # 5. Router links from the route TLVs (+ RSSI from Thread 1.4 neighbor tables)
     for a_rloc, diag in routers.items():
@@ -445,9 +500,7 @@ def build_topology(
 
     # 7. Matter connections (fill in what otbr does not see)
     if matter:
-        for conn in matter.get("connections") or []:
-            if conn.get("network") not in (None, "thread"):
-                continue
+        for conn in connections:
             a, b = matter_ids.get(str(conn.get("source"))), matter_ids.get(str(conn.get("target")))
             if not a or not b or a == b:
                 continue

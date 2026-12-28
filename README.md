@@ -3,7 +3,7 @@
 A map of your Thread mesh: routers, border routers, end devices and the link quality between them.
 It is similar to [Zigbee Map](https://codeberg.org/dan-danache/ha-zigbee-map), but for Thread.
 
-Status: **early test version (0.1.10)**.
+Status: **early test version (0.1.11)**.
 
 ## What it shows
 
@@ -75,6 +75,12 @@ Sleepy Matter devices below a parent older than Thread 1.4: the border router on
 neighbour tables (also from the cache). If those are not up to date yet and a parent has as many anonymous
 children as Matter end devices, a single pair is merged; with several, the anonymous entries are hidden and the
 Matter devices are shown at their parent without short address, rather than guessing which is which.
+
+The Matter cache can be out of date: a device that goes offline (for example a lamp switched off at the wall)
+keeps its last neighbour table there. Thread Map ignores the tables and connections of offline Matter devices,
+uses a short address from Matter only if the border router's live view allows it, and drops a Matter connection
+of an end device to a Thread 1.4 parent whose complete child list no longer contains that device. An offline
+Matter device that the border router does not see either is shown as unreachable.
 
 ## Installation
 

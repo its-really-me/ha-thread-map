@@ -188,6 +188,53 @@ def test_several_anonymous_children_dropped_when_matter_devices_cover_them():
     assert "rloc-0x8401" in nodes and "rloc-0x8402" in nodes and BUTTON in nodes
 
 
+def test_offline_matter_router_keeps_no_stale_links_or_rlocs():
+    """A Matter lamp switched off at the wall: the Matter server still reports its last neighbor table."""
+    snap = otbr_snapshot()
+    # The button moved from the (now off) lamp to otbr, which lists it in its complete children TLV
+    snap["routers"]["0xf800"]["childTable"] = [{"childId": 7, "timeout": 240, "linkQuality": 3, "mode": {"rxOnWhenIdle": False}}]
+    snap["routers"]["0xf800"]["children"] = [{"rloc16": "0xf807", "extAddress": BUTTON}]
+    off_lamp = "3132333435363738"
+    matter = {
+        "nodes": [
+            {"id": "1", "kind": "matter", "node_id": 1, "role": "router", "ext_address": off_lamp.upper(),
+             "ha_name": "Stehlampe", "available": False},
+            {"id": "2", "kind": "matter", "node_id": 2, "role": "sleepy_end_device", "ext_address": BUTTON.upper(),
+             "rloc16": "0x6401", "ha_name": "Taster", "available": True},  # stale RLOC16 under the lamp (router 25)
+            {"id": "3", "kind": "matter", "node_id": 3, "role": "sleepy_end_device", "ext_address": SENSOR.upper(),
+             "ha_name": "Bewegungsmelder", "available": True},
+            {"id": "br", "kind": "border_router", "role": "router", "ext_address": OTBR.upper()},
+        ],
+        "connections": [
+            {"source": "1", "target": "2", "network": "thread", "strength": "strong"},
+            {"source": "1", "target": "br", "network": "thread", "strength": "strong"},
+            {"source": "2", "target": "br", "network": "thread", "strength": "strong"},
+            # cached: the sensor was a child of otbr once, otbr's complete child list says it is not any more
+            {"source": "3", "target": "br", "network": "thread", "strength": "medium"},
+        ],
+    }
+    topo = topology.build_topology(snap, {}, matter, {})
+    nodes = by_id(topo)
+    assert nodes[BUTTON]["rloc16"] == "0xf807" and nodes[BUTTON]["parent"] == "0xf800"
+    assert "rloc-0x6401" not in nodes
+    button_links = [l for l in topo["links"] if BUTTON in (l["source"], l["target"])]
+    assert len(button_links) == 1 and link_between(topo, OTBR, BUTTON)["kind"] == "child"
+    assert not [l for l in topo["links"] if off_lamp in (l["source"], l["target"])]
+    assert nodes[off_lamp]["reachable"] is False and nodes[off_lamp]["name"] == "Stehlampe"
+    assert link_between(topo, OTBR, SENSOR) is None
+    topology.apply_missing(topo, {}, 1000.0, 3600)
+    assert by_id(topo)[off_lamp]["status"] == "unreachable"
+
+
+def test_matter_rloc_of_unknown_router_is_ignored():
+    snap, matter = matter_children_snapshot(1)
+    matter["nodes"][1]["rloc16"] = "0x2801"  # router 10 is not in the network
+    nodes = by_id(topology.build_topology(snap, {}, matter, {}))
+    assert "rloc-0x2801" not in nodes
+    # merged with the anonymous child of its Matter parent instead
+    assert nodes[BUTTON]["rloc16"] == "0x8401" and "rloc-0x8401" not in nodes
+
+
 def test_missing_node_stays_visible():
     seen = {}
     topo1 = topology.build_topology(otbr_snapshot(), {}, None, {})

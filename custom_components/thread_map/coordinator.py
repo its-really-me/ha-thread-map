@@ -225,10 +225,11 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return None, f"matter_error: {err!r}"
 
         # RLOC16 of end devices from the routers' Matter neighbor tables (server cache, no radio traffic).
-        # The Matter topology only carries the extended address of sleepy devices.
+        # The Matter topology only carries the extended address of sleepy devices. Tables of offline
+        # devices are the last ones they reported and list children that have moved on.
         try:
             rloc_by_ext = matter_neighbor_rlocs(
-                [n.node_data.attributes.get(MATTER_NEIGHBOR_TABLE) for n in client.get_nodes()]
+                [n.node_data.attributes.get(MATTER_NEIGHBOR_TABLE) for n in client.get_nodes() if n.available]
             )
         except Exception as err:  # noqa: BLE001 - optional enrichment, must never break the map
             _LOGGER.debug("Matter neighbor tables not available: %r", err)

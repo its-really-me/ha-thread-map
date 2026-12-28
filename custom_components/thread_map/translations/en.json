@@ -23,12 +23,14 @@
         "data": {
           "scan_interval": "Update interval",
           "query_children": "Ask end devices for their address",
+          "refresh_matter_routers": "Read the neighbour tables of Matter routers",
           "show_in_sidebar": "Show in sidebar",
           "names": "Own names"
         },
         "data_description": {
           "scan_interval": "Every update asks each router once via the Thread network.",
           "query_children": "Needed to identify end devices whose parent is not a Thread 1.4 router. Sleepy devices are never asked.",
+          "refresh_matter_routers": "Every update asks the always-on Matter devices (routers, lamps, plugs) for their current neighbour table, so sleepy devices are shown at their current parent. Off = only the Matter Server's cache is used, which can be outdated. Sleepy devices are only asked on a manual refresh.",
           "names": "One line per device: address or HomeKit name = your name, e.g. 9a8b7c6d5e4f3021 = Hallway lamp or Nanoleaf A19 3C7Q = Hallway lamp. The HomeKit name stays the same when a device re-joins with new addresses. Overrides names from Matter and mDNS."
         }
       }

@@ -7,11 +7,13 @@ CONF_SCAN_INTERVAL = "scan_interval"  # minutes
 CONF_QUERY_CHILDREN = "query_children"
 CONF_SHOW_IN_SIDEBAR = "show_in_sidebar"
 CONF_NAMES = "names"  # one "extaddr = Name" per line
+CONF_REFRESH_MATTER = "refresh_matter_routers"
 
 DEFAULT_URL = "http://127.0.0.1:8081"
 DEFAULT_SCAN_INTERVAL = 5
 DEFAULT_QUERY_CHILDREN = True
 DEFAULT_SHOW_IN_SIDEBAR = True
+DEFAULT_REFRESH_MATTER = True
 
 PANEL_URL_PATH = "thread-map"
 STATIC_URL = "/thread_map_static"
@@ -38,6 +40,11 @@ MISSING_KEEP_SECONDS = 24 * 3600
 MATTER_TOPOLOGY_SCHEMA = 13
 # ThreadNetworkDiagnostics NeighborTable on endpoint 0: routers list their children with ext address + RLOC16
 MATTER_NEIGHBOR_TABLE = "0/53/7"
+# ThreadNetworkDiagnostics RoutingRole: 2 = sleepy end device; 3 end device, 4 REED, 5 router, 6 leader are always on.
+# The cached role can be outdated (a REED may have become a router), so every always-on device is read.
+MATTER_ROUTING_ROLE = "0/53/1"
+MATTER_ALWAYS_ON_ROLES = (3, 4, 5, 6)
+MATTER_READ_TIMEOUT = 10  # seconds per device
 
 # mDNS services that Thread devices register via SRP and the border routers advertise on the LAN.
 # Matched to nodes by IPv6 address; gives names that survive a re-join with new Thread addresses.

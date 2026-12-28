@@ -3,7 +3,7 @@
 A map of your Thread mesh: routers, border routers, end devices and the link quality between them.
 It is similar to [Zigbee Map](https://codeberg.org/dan-danache/ha-zigbee-map), but for Thread.
 
-Status: **early test version (0.1.11)**.
+Status: **early test version (0.1.12)**.
 
 ## What it shows
 
@@ -68,7 +68,11 @@ because older routers simply let the request time out.
 End devices are only asked for their address if their parent is not a Thread 1.4 router. This applies only to
 end devices that are always listening; sleepy devices are never woken up.
 
-The Matter topology is read from the Matter Server's cache and causes no extra radio traffic.
+The Matter topology comes from the Matter Server's cache. That cache can be outdated (a device does not report its
+neighbour table again after every change), so each update first reads the neighbour tables of the always-on Matter
+devices, one short request each (option, on by default). Sleepy devices are not asked. **Refresh now** also lets
+the Matter Server re-read the Thread tables of every online device, sleepy ones included: they answer when they next
+wake up, the server waits at most 30 s.
 
 Sleepy Matter devices below a parent older than Thread 1.4: the border router only learns their short address
 (RLOC16), the Matter Server only their extended address. Thread Map joins the two through the routers' Matter
@@ -97,6 +101,7 @@ into the pod; restart Home Assistant afterwards (`kubectl rollout restart`).
 |---|---|
 | Update interval | Minutes between updates (1–60, default 5) |
 | Ask end devices for their address | See above; off = end devices of older parents stay anonymous |
+| Read the neighbour tables of Matter routers | See above; off = only the Matter Server's cache (no extra radio traffic) |
 | Show in sidebar | Off = only the dashboard card |
 | Own names | One line per device: `extended-address = Name` or `HomeKit name = Name`; `#` starts a comment |
 

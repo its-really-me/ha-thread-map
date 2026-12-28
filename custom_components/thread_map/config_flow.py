@@ -21,10 +21,12 @@ from homeassistant.helpers.selector import (
 from .const import (
     CONF_NAMES,
     CONF_QUERY_CHILDREN,
+    CONF_REFRESH_MATTER,
     CONF_SCAN_INTERVAL,
     CONF_SHOW_IN_SIDEBAR,
     CONF_URL,
     DEFAULT_QUERY_CHILDREN,
+    DEFAULT_REFRESH_MATTER,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SHOW_IN_SIDEBAR,
     DEFAULT_URL,
@@ -72,7 +74,7 @@ class ThreadMapConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class ThreadMapOptionsFlow(OptionsFlow):
-    """Polling interval, child queries, sidebar entry and own names."""
+    """Polling interval, child queries, Matter tables, sidebar entry and own names."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
@@ -88,6 +90,9 @@ class ThreadMapOptionsFlow(OptionsFlow):
                 ),
                 vol.Required(
                     CONF_QUERY_CHILDREN, default=options.get(CONF_QUERY_CHILDREN, DEFAULT_QUERY_CHILDREN)
+                ): BooleanSelector(),
+                vol.Required(
+                    CONF_REFRESH_MATTER, default=options.get(CONF_REFRESH_MATTER, DEFAULT_REFRESH_MATTER)
                 ): BooleanSelector(),
                 vol.Required(
                     CONF_SHOW_IN_SIDEBAR, default=options.get(CONF_SHOW_IN_SIDEBAR, DEFAULT_SHOW_IN_SIDEBAR)

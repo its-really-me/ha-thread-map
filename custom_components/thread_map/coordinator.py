@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from datetime import timedelta
 import logging
@@ -18,9 +19,11 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import (
     CONF_NAMES,
     CONF_QUERY_CHILDREN,
+    CONF_REFRESH_MATTER,
     CONF_SCAN_INTERVAL,
     CONF_URL,
     DEFAULT_QUERY_CHILDREN,
+    DEFAULT_REFRESH_MATTER,
     DEFAULT_SCAN_INTERVAL,
     DIAG_BASE_TYPES,
     DIAG_CHILD_TIMEOUT,
@@ -29,7 +32,10 @@ from .const import (
     DIAG_TIMEOUT,
     DIAG_VERSION_TYPES,
     DOMAIN,
+    MATTER_ALWAYS_ON_ROLES,
     MATTER_NEIGHBOR_TABLE,
+    MATTER_READ_TIMEOUT,
+    MATTER_ROUTING_ROLE,
     MATTER_TOPOLOGY_SCHEMA,
     MISSING_KEEP_SECONDS,
     THREAD_VERSION_1_4,
@@ -83,6 +89,15 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._seen: dict[str, dict[str, Any]] = {}
         self._discovery = ThreadRouterDiscovery(hass, self._router_discovered, self._router_removed)
         self._services = ServiceNames(hass)
+        self._full_refresh = False
+
+    async def async_refresh_full(self) -> None:
+        """Manual refresh: also let the Matter Server re-read every online device, sleepy ones included."""
+        self._full_refresh = True
+        try:
+            await self.async_refresh()
+        finally:
+            self._full_refresh = False
 
     async def async_start(self) -> None:
         await self._discovery.async_start()
@@ -118,7 +133,7 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             otbr = await self._collect_otbr()
         except OtbrError as err:
             raise UpdateFailed(f"OTBR REST API: {err}") from err
-        matter, matter_error = await self._collect_matter()
+        matter, matter_error = await self._collect_matter(self._full_refresh)
         if matter_error:
             otbr["errors"].append({"source": "matter", "error": matter_error})
 
@@ -204,8 +219,40 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         return {"node": node, "routers": routers, "children": children, "errors": errors}
 
-    async def _collect_matter(self) -> tuple[dict[str, Any] | None, str | None]:
-        """Matter topology (read from the Matter server's cache, no extra radio traffic)."""
+    async def _read_matter_neighbor_tables(self, client: Any) -> dict[int, Any]:
+        """Read the neighbor tables of always-on Matter devices, one after the other.
+
+        The Matter Server's cache keeps tables the devices do not report again after a change (e.g. a child
+        that moved to another parent). fabric_filtered=True makes the server store the answer in its cache,
+        so its topology is current as well. Sleepy devices are never asked here.
+        """
+        fresh: dict[int, Any] = {}
+        for node in client.get_nodes():
+            if not node.available or node.node_data.attributes.get(MATTER_ROUTING_ROLE) not in MATTER_ALWAYS_ON_ROLES:
+                continue
+            try:
+                async with asyncio.timeout(MATTER_READ_TIMEOUT):
+                    answer = await client.send_command(
+                        "read_attribute",
+                        require_schema=9,
+                        node_id=node.node_id,
+                        attribute_path=MATTER_NEIGHBOR_TABLE,
+                        fabric_filtered=True,
+                    )
+            except Exception as err:  # noqa: BLE001 - best effort, the cached table stays in use
+                _LOGGER.debug("Reading the neighbor table of Matter node %s failed: %r", node.node_id, err)
+                continue
+            if isinstance(answer, dict) and isinstance(answer.get(MATTER_NEIGHBOR_TABLE), list):
+                fresh[node.node_id] = answer[MATTER_NEIGHBOR_TABLE]
+        return fresh
+
+    async def _collect_matter(self, full: bool = False) -> tuple[dict[str, Any] | None, str | None]:
+        """Matter topology from the Matter Server.
+
+        Normally from its cache, after reading the neighbor tables of the always-on devices (option, a few
+        short requests). full (manual refresh): the server re-reads the Thread tables of every online device,
+        sleepy ones included (they answer when they next wake up, the server waits at most 30 s).
+        """
         if not self.hass.config_entries.async_loaded_entries("matter"):
             return None, None
         try:
@@ -219,7 +266,10 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             info = client.server_info
             if info is None or info.schema_version < MATTER_TOPOLOGY_SCHEMA:
                 return None, "matter_server_too_old"
-            topology = await client.get_network_topology(refresh=False)
+            fresh: dict[int, Any] = {}
+            if not full and self.config_entry.options.get(CONF_REFRESH_MATTER, DEFAULT_REFRESH_MATTER):
+                fresh = await self._read_matter_neighbor_tables(client)
+            topology = await client.get_network_topology(refresh=full)
         except Exception as err:  # noqa: BLE001 - optional source, must never break the map
             _LOGGER.debug("Matter topology not available: %r", err)
             return None, f"matter_error: {err!r}"
@@ -229,7 +279,11 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # devices are the last ones they reported and list children that have moved on.
         try:
             rloc_by_ext = matter_neighbor_rlocs(
-                [n.node_data.attributes.get(MATTER_NEIGHBOR_TABLE) for n in client.get_nodes() if n.available]
+                [
+                    fresh.get(n.node_id, n.node_data.attributes.get(MATTER_NEIGHBOR_TABLE))
+                    for n in client.get_nodes()
+                    if n.available
+                ]
             )
         except Exception as err:  # noqa: BLE001 - optional enrichment, must never break the map
             _LOGGER.debug("Matter neighbor tables not available: %r", err)

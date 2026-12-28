@@ -23,12 +23,14 @@
         "data": {
           "scan_interval": "Aktualisierungsintervall",
           "query_children": "Endgeräte nach ihrer Adresse fragen",
+          "refresh_matter_routers": "Nachbartabellen der Matter-Router lesen",
           "show_in_sidebar": "In der Seitenleiste anzeigen",
           "names": "Eigene Namen"
         },
         "data_description": {
           "scan_interval": "Jede Aktualisierung fragt jeden Router einmal über das Thread-Netz ab.",
           "query_children": "Nötig, um Endgeräte zu erkennen, deren Elternrouter kein Thread-1.4-Router ist. Schlafende Geräte werden nie gefragt.",
+          "refresh_matter_routers": "Bei jeder Aktualisierung werden die immer empfangsbereiten Matter-Geräte (Router, Lampen, Steckdosen) nach ihrer aktuellen Nachbartabelle gefragt, damit schlafende Geräte an ihrem aktuellen Elternrouter erscheinen. Aus = nur der Cache des Matter Servers, der veraltet sein kann. Schlafende Geräte werden nur beim manuellen Aktualisieren gefragt.",
           "names": "Eine Zeile pro Gerät: Adresse oder HomeKit-Name = eigener Name, z. B. 9a8b7c6d5e4f3021 = Flurlampe oder Nanoleaf A19 3C7Q = Flurlampe. Der HomeKit-Name bleibt gleich, wenn sich ein Gerät mit neuen Adressen neu anmeldet. Hat Vorrang vor Namen aus Matter und mDNS."
         }
       }

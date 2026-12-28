@@ -63,10 +63,10 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
 @websocket_api.websocket_command({vol.Required("type"): "thread_map/refresh", vol.Optional("entry_id"): str})
 @websocket_api.async_response
 async def ws_refresh(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Collect the map now (asks every router, takes a few seconds)."""
+    """Collect the map now (asks every router and every online Matter device, takes up to about 40 s)."""
     coordinator = _coordinator(hass, msg.get("entry_id"))
     if coordinator is None:
         connection.send_error(msg["id"], "not_found", "Thread Map is not set up")
         return
-    await coordinator.async_refresh()
+    await coordinator.async_refresh_full()
     connection.send_result(msg["id"], {"success": coordinator.last_update_success})

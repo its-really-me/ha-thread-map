@@ -269,7 +269,13 @@ class ThreadMapCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             fresh: dict[int, Any] = {}
             if not full and self.config_entry.options.get(CONF_REFRESH_MATTER, DEFAULT_REFRESH_MATTER):
                 fresh = await self._read_matter_neighbor_tables(client)
-            topology = await client.get_network_topology(refresh=full)
+            try:
+                topology = await client.get_network_topology(refresh=full)
+            except Exception as err:  # noqa: BLE001 - a failed re-read must not cost the Matter data
+                if not full:
+                    raise
+                _LOGGER.debug("Matter topology refresh failed, using the cache: %r", err)
+                topology = await client.get_network_topology(refresh=False)
         except Exception as err:  # noqa: BLE001 - optional source, must never break the map
             _LOGGER.debug("Matter topology not available: %r", err)
             return None, f"matter_error: {err!r}"
